@@ -2,10 +2,10 @@
 
 [![Downloads](https://static.pepy.tech/badge/apscale-nanopore)](https://pepy.tech/project/apscale-nanopore)
 
-Metabarcoding pipeline for **Oxford Nanopore** data, based on [APSCALE](https://github.com/DominikBuchner/apscale). APSCALE-Nanopore takes you from the raw Nanopore reads to the read table and the taxonomic assignment: index demultiplexing, primer trimming, quality filtering, clustering/denoising, read table and taxonomic assignment with [APSCALE-blast](https://github.com/TillMacher/apscale_blast). It can be used with a graphical user interface (runs in your browser) or from the command line, and also supports live processing during sequencing.
+Metabarcoding pipeline for **Oxford Nanopore** data, based on [APSCALE](https://github.com/DominikBuchner/apscale). APSCALE-Nanopore takes you from the raw Nanopore reads to the read table and the taxonomic assignment: index demultiplexing, primer trimming, quality filtering, clustering/denoising, read table and taxonomic assignment with [APSCALE-blast](https://github.com/TillMacher/apscale_blast). It can be used with a graphical user interface (runs in its own window) or from the command line, and also supports live processing during sequencing.
 
 * **Input:** Nanopore sequencing data (`.fastq` or `.fastq.gz`), demultiplexed or not
-* **Output:** read table (`.xlsx`/`.parquet`), OTU/ESV sequences (`.fasta`), taxonomy table (`.xlsx`) and quality/summary reports (`.html`) in your project folder, ready for [TaxonTableTools2](https://github.com/TillMacher/TaxonTableTools2)
+* **Output:** read table (`.xlsx`/`.parquet`), OTU/ESV sequences (`.fasta`), taxonomy table (`.xlsx`) and quality/summary reports (`.html`) in your project folder. The read table and taxonomy table have the same format as in APSCALE, so they can be imported directly into [TaxonTableTools2](https://github.com/TillMacher/TaxonTableTools2) (import format "APSCALE")
 
 ## Installation
 
@@ -38,7 +38,22 @@ conda activate apscale4
 apscale_nanopore gui
 ```
 
-The graphical interface opens in your browser. Enter the path to your projects folder (e.g. an empty folder named `APSCALE_projects`) in the sidebar, create the database folder, and create or select a project. Click **"🔄 Refresh files and folders"** in the sidebar when you have added new files.
+APSCALE-Nanopore opens in its own window. To stop APSCALE-Nanopore, close the window (or click "⏻ Quit APSCALE-Nanopore" at the bottom of the sidebar).
+
+**Start APSCALE-Nanopore with a double-click (no terminal):** run once
+
+```
+conda activate apscale4
+apscale_nanopore --shortcut
+```
+
+This creates a shortcut "APSCALE-Nanopore" with the APSCALE-Nanopore icon on the Desktop (Windows: also in the Start menu; macOS: also in the Applications folder; Linux: also in the app menu). The same is possible in the GUI on the Home page → "Create Desktop Shortcut". If APSCALE-Nanopore does not start from the shortcut, the messages are in `~/.apscale_nanopore/apscale_nanopore_log.txt`.
+
+* `apscale_nanopore gui dark`: dark mode
+* `apscale_nanopore gui --browser`: open APSCALE-Nanopore in the web browser instead (e.g. on a server). Closing the browser tab does not stop APSCALE-Nanopore: press CTRL + C in the terminal or click "⏻ Quit APSCALE-Nanopore".
+* Linux: the own window needs Qt (`pip install "pywebview[qt]"`); without it, APSCALE-Nanopore opens in the web browser.
+
+Enter the path to your projects folder (e.g. an empty folder named `APSCALE_projects`) in the sidebar, create the database folder, and create or select a project. Click **"🔄 Refresh files and folders"** at the top of each page when you have added new files.
 
 ### Pages
 
@@ -46,11 +61,18 @@ The graphical interface opens in your browser. Enter the path to your projects f
 * **Home:** overview of the active project (raw files, demultiplexed files, FASTA files, databases), installed tools and package versions, links and citations
 
 **Raw Data Processing**
-* **APSCALE-Nanopore:** download databases, adjust the settings (index demultiplexing, primer trimming, quality filtering, clustering/denoising, read table, taxonomic assignment) and run the selected steps. The settings are saved to the project's settings file when the analysis starts. For demultiplexed data, the raw files can be imported into the Demultiplexing sheet with one click
+* **APSCALE-Nanopore:** download databases, adjust the settings (index demultiplexing, primer trimming, quality filtering, clustering/denoising, read table, taxonomic assignment) and run the selected steps. The settings are saved to the project's settings file when the analysis starts. For demultiplexed data, the raw files can be imported into the Demultiplexing sheet with one click. The taxonomic assignment of the pipeline uses the standard settings of APSCALE-blast
+
+**Taxonomic Assignment** (same as in [APSCALE-GUI](https://github.com/TillMacher/apscale_gui))
+* **Database Finder:** find a suitable reference database for your taxonomic group and marker, check whether it is already in your database folder, or build it with the APSCALE-blast Database Creator
+* **APSCALE-BLAST:** BLAST your OTUs/ESVs with all APSCALE-blast options: database-specific thresholds (`db_thresholds.xlsx`, calculated with the Database Optimiser) or custom thresholds, filter mode, minimum query coverage, re-BLAST against a second database. Optional: validate the species assignments with GBIF occurrences in your study area. The results are written to `7_taxonomic_assignment/blastn_...`
 
 **Reports**
 * **Quality Report:** create and view quality plots (mean PHRED score, read length, quality vs. length) for the raw, demultiplexed or primer-trimmed data
 * **Summary Report:** reads and OTUs/ESVs per sample, created automatically after each run
+
+**Downstream**
+* **Data Analysis:** shows which read table and taxonomy table to import into [TaxonTableTools2](https://github.com/TillMacher/TaxonTableTools2)
 
 Live processing during sequencing is only available from the command line (see below).
 
@@ -171,9 +193,11 @@ APSCALE_projects/
     ├── 3_primer_trimming/data
     ├── 4_quality_filtering/data
     ├── 5_clustering_denoising/data
-    ├── 6_read_table                   <- read table (.xlsx/.parquet)
-    │   └── data                       <- OTU/ESV sequences (.fasta)
-    ├── 7_taxonomic_assignment         <- taxonomy table
+    ├── 6_read_table                   <- read table (My_project_read_table.xlsx/.parquet.snappy)
+    │   └── data                       <- OTU/ESV sequences (My_project_reads.fasta)
+    ├── 7_taxonomic_assignment
+    │   ├── My_project                 <- taxonomy table of the pipeline (My_project_taxonomy.xlsx)
+    │   └── blastn_My_project_reads    <- taxonomy table of the APSCALE-BLAST page
     ├── 8_nanopore_report              <- quality reports (data) and summary report (main)
     └── My_project_settings.xlsx
 ```
@@ -225,9 +249,11 @@ One row per sample. The index columns are only required for non-demultiplexed da
 
 The read count of each OTU/ESV includes the reads of all its cluster members.
 
-**5) Read table** (`python`) – builds the read table (OTUs/ESVs × samples) and removes low-abundance OTUs/ESVs per sample (minimum reads).
+**5) Read table** (`python`) – builds the read table (OTUs/ESVs × samples) and removes low-abundance OTUs/ESVs per sample (minimum reads). The format is the same as in APSCALE: columns `hash`, `sequence` and one column per sample; the hash is the SHA3-256 hash of the sequence; OTUs/ESVs are sorted by their total reads.
 
-**6) Taxonomic assignment** (`BLASTn` via [APSCALE-blast](https://github.com/TillMacher/apscale_blast)) – assigns taxonomy using a local reference database.
+**6) Taxonomic assignment** (`BLASTn` via [APSCALE-blast](https://github.com/TillMacher/apscale_blast) v3) – assigns taxonomy using a local reference database. The pipeline uses the standard settings of APSCALE-blast (database-specific thresholds of `db_thresholds.xlsx`, if available); all other options are available on the APSCALE-BLAST page of the GUI or with `apscale_blast` directly.
+
+**Data analysis** – import the read table and the taxonomy table into [TaxonTableTools2](https://github.com/TillMacher/TaxonTableTools2) with the import format "APSCALE".
 
 **7) Reports** (`python`, `plotly`) – summary report after each run and optional quality reports.
 
@@ -252,3 +278,9 @@ Please also cite the programs and data you used:
 ## Reporting issues
 
 Please open an [issue](https://github.com/TillMacher/apscale_nanopore/issues) or contact me via email (macher@uni-trier.de).
+
+## A note on AI usage
+APSCALE-nanopore is human-written software. However, as a time-constrained scientist rather than a dedicated software developer, I still want to provide a smooth and bug-free tool.
+APSCALE-nanopore is therefore developed and maintained with the help of Claude (Anthropic). This allows me to implement features and fix issues much faster, and in some cases makes them possible at all.
+However, AI can and will make mistakes. All changes are therefore reviewed and tested by me before release. AI assistance should be used responsibly:
+it can help us better understand (biological) patterns, but it should not replace our own thinking and ideas.

@@ -25,6 +25,10 @@ import plotly.graph_objects as go
 import plotly.express as px
 import subprocess, sys, os
 from openpyxl import load_workbook
+import signal
+import socket
+import urllib.request
+import webbrowser
 
 # project_folder = Path('/Volumes/Coruscant/APSCALE_projects/naturalis_dataset_apscale_nanopore')
 # project_settings_files = '/Users/tillmacher/Documents/GitHub/apscale_nanopore/apscale_nanopore/default_settings.xlsx'
@@ -1029,7 +1033,8 @@ def create_read_table(project_folder, settings_df):
                 for field in record.description.replace(' ', ';').split(';'):
                     if field.startswith('size='):
                         size = int(field.replace('size=', ''))
-                seq = str(record.seq)
+                # Same hash as in APSCALE: SHA3-256 of the upper-case sequence
+                seq = str(record.seq).upper()
                 hash = hashlib.sha3_256(seq.encode("ascii")).hexdigest()
                 data[hash][sample] += size
                 seq_dict[hash] = seq
@@ -1040,10 +1045,10 @@ def create_read_table(project_folder, settings_df):
 
     # Create and prepare DataFrame
     df = pd.DataFrame.from_dict(data, orient='index').fillna(0).astype(int)
-    df.insert(0, "Seq", df.index.map(seq_dict))
+    df.insert(0, "sequence", df.index.map(seq_dict))
 
     # Filter low-abundance counts
-    sample_cols = df.columns.difference(['Seq'])
+    sample_cols = df.columns.difference(['sequence'])
     reads_before_dict = {i:df[i].sum() for i in sample_cols}
     total_reads_before = df[sample_cols].sum().sum()
     n_swarms_before = len(df)
@@ -1065,12 +1070,13 @@ def create_read_table(project_folder, settings_df):
             df[col] = df[col].where(df[col] >= abs_cutoff, 0)
 
     # Filter low-abundance ESVs
-    df.index.name = "ID"
+    df.index.name = "hash"
     df.reset_index(inplace=True)
     df['sum'] = df[sample_cols].sum(axis=1)
     df = df[df['sum'] != 0]
     df['sum'] = df[sample_cols].sum(axis=1)
-    df = df.sort_values('sum', ascending=False)
+    # Same order as in APSCALE: most reads first, ties by hash
+    df = df.sort_values(['sum', 'hash'], ascending=[False, True])
 
     # Print discard reads
     reads_after_dict = {i:df[i].sum() for i in sample_cols}
@@ -1104,8 +1110,9 @@ def create_read_table(project_folder, settings_df):
     # Collect name of the project
     project_name = project_folder.name.replace('_apscale_nanopore', '')
 
-    # Write to files
-    if df.shape[0] < 65000:
+    # Write to files (columns as in APSCALE: hash, sequence, samples)
+    # Excel only for less than 1,000,000 sequences (as in APSCALE), parquet always
+    if df.shape[0] < 1000000:
         excel_file = project_folder.joinpath('6_read_table', f'{project_name}_read_table.xlsx')
         df.to_excel(excel_file, index=False)
     parquet_file = project_folder.joinpath('6_read_table', f'{project_name}_read_table.parquet.snappy')
@@ -1114,7 +1121,7 @@ def create_read_table(project_folder, settings_df):
     # Write sequences to fasta
     fasta_file = project_folder.joinpath('6_read_table', 'data', f'{project_name}_reads.fasta')
     with open(fasta_file, "w") as output_handle:
-        for hash, seq in df[['ID', 'Seq']].values.tolist():
+        for hash, seq in df[['hash', 'sequence']].values.tolist():
             record = SeqRecord(Seq(seq), id=hash, description='')
             SeqIO.write(record, output_handle, "fasta")
 
@@ -1145,18 +1152,21 @@ def apscale_taxonomic_assignment(project_folder, settings_df):
             shutil.rmtree(results_folder)
         os.makedirs(results_folder, exist_ok=True)
 
+        # APSCALE-blast (v3) is run with its command line interface, same as in APSCALE-GUI.
+        # All other options use the APSCALE-blast defaults (e.g. the database thresholds of db_thresholds.xlsx, if available)
+        cpu_count = check_cpu_count(settings_df[settings_df['Category'] == 'cpu count']['Variable'].values.tolist()[0])
+        command = [sys.executable, '-m', 'apscale_blast',
+                   '-db', str(blastn_db),
+                   '-q', str(fasta_file),
+                   '-o', str(results_folder),
+                   '-task', str(task),
+                   '-n_cores', str(cpu_count)]
+        print(' '.join(command))
         try:
-            command = ['apscale_blast', '-db', str(blastn_db), '-q', str(fasta_file), '-o', str(results_folder), '-task', str(task)]
-            process = subprocess.Popen(command, text=True)
-            process.wait()
+            subprocess.run(command)
         except Exception as e:
-            print("=== Cutadapt STDOUT ===")
-            print(stdout if 'stdout' in locals() else "No STDOUT captured.")
-            print("=== Cutadapt STDERR ===")
-            print(stderr if 'stderr' in locals() else "No STDERR captured.")
-            print("=== PYTHON ERROR ===")
-            print(f"Error: {e}")
-            sys.exit()
+            print(f"{datetime.now():%H:%M:%S} - Error: APSCALE-blast failed: {e}")
+            return
 
 def create_report(project_folder):
     # collect information
@@ -1236,11 +1246,151 @@ def create_report(project_folder):
         output_file = report_folder / Path(project_name + '_groups_vs_sequencing_depth.html')
         fig_scatter.write_html(output_file)
 
+########################################################################################################################
+# Start the GUI (same as APSCALE-GUI and TaxonTableTools2):
+#   apscale_nanopore gui            -> APSCALE-Nanopore opens in its own window (closing the window stops APSCALE-Nanopore)
+#   apscale_nanopore gui dark       -> the same in dark mode
+#   apscale_nanopore gui --browser  -> APSCALE-Nanopore opens in the web browser (e.g. on a server); stop it with CTRL + C
+#   apscale_nanopore --shortcut     -> creates a shortcut on the Desktop (start APSCALE-Nanopore with a double-click, see apscale_nanopore_shortcut.py)
+
+def free_port():
+    # A free port on this computer (several APSCALE-Nanopore windows can be open at the same time)
+    with socket.socket() as s:
+        s.bind(('localhost', 0))
+        return s.getsockname()[1]
+
+def wait_for_server(url, process, timeout=120):
+    # Wait until Streamlit answers (or stopped with an error)
+    start = time.time()
+    while time.time() - start < timeout:
+        if process.poll() is not None:
+            return False
+        try:
+            urllib.request.urlopen(f'{url}/_stcore/health', timeout=2)
+            return True
+        except Exception:
+            time.sleep(0.5)
+    return False
+
+def stop_server(process):
+    # Stop the Streamlit server (first politely, then forced)
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+
+def open_window(url):
+    # The APSCALE-Nanopore window (runs as its own process, started by start_gui)
+    try:
+        import webview
+    except ImportError:
+        print('pywebview is not installed (pip install pywebview).')
+        sys.exit(2)
+    webview.settings['ALLOW_DOWNLOADS'] = True # e.g. "Download plot as png" in the plot toolbar
+
+    # Program icon and name in the Dock / taskbar (instead of the Python logo)
+    icon_folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'icons')
+    icon = os.path.join(icon_folder, 'apscale_nanopore_icon.ico' if os.name == 'nt' else 'apscale_nanopore_icon.png')
+    if os.name == 'nt':
+        # Windows: an own taskbar entry for APSCALE-Nanopore (otherwise it is grouped with Python)
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('APSCALE-Nanopore')
+    if sys.platform == 'darwin':
+        # macOS: "APSCALE-Nanopore" instead of "Python" in the menu bar
+        try:
+            from Foundation import NSBundle
+            info = NSBundle.mainBundle().localizedInfoDictionary() or NSBundle.mainBundle().infoDictionary()
+            info['CFBundleName'] = 'APSCALE-Nanopore'
+        except Exception:
+            pass
+
+    webview.create_window('APSCALE-Nanopore', url, width=1500, height=950, min_size=(900, 600))
+    webview.start(icon=icon)
+    sys.exit(0)
+
+def start_gui(theme, browser_mode):
+    # Started with a double-click (no terminal): messages are written to a log file instead
+    log = None
+    if sys.stdout is None:
+        log_folder = os.path.join(os.path.expanduser('~'), '.apscale_nanopore')
+        os.makedirs(log_folder, exist_ok=True)
+        log = open(os.path.join(log_folder, 'apscale_nanopore_log.txt'), 'w', buffering=1) # buffering=1: each line is written at once
+        sys.stdout = sys.stderr = log
+
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    script_path = os.path.join(script_dir, 'apscale_nanopore_gui.py')
+    port = free_port()
+    url = f'http://localhost:{port}'
+    command = [sys.executable, '-m', 'streamlit', 'run', script_path,
+               '--theme.base', theme,
+               '--server.address', 'localhost',
+               '--server.port', str(port),
+               '--server.headless', 'true', # headless: Streamlit does not open a browser itself
+               '--client.toolbarMode', 'minimal', # no "Deploy" button in the top right corner
+               '--browser.gatherUsageStats', 'false'] # Streamlit does not send usage statistics
+
+    # Without a terminal (e.g. started from a desktop shortcut with pythonw), Windows would open an empty terminal window for the server
+    no_window = subprocess.CREATE_NO_WINDOW if os.name == 'nt' and log is not None else 0
+
+    # 1) Start the Streamlit server in the background
+    print(f'Starting APSCALE-Nanopore in {theme} mode...')
+    process = subprocess.Popen(command, creationflags=no_window, stdout=log, stderr=log)
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0)) # also stop the server if this launcher is ended by the system
+    try:
+        if not wait_for_server(url, process):
+            print('APSCALE-Nanopore could not be started (see the messages above).')
+            stop_server(process)
+            sys.exit(1)
+
+        # 2) Open APSCALE-Nanopore in its own window (a separate small process, see open_window)
+        #    - window closed by the user -> APSCALE-Nanopore is stopped
+        #    - "Quit APSCALE-Nanopore" clicked in APSCALE-Nanopore -> the window is closed
+        #    - the window cannot be opened (e.g. pywebview or Linux window libraries missing) -> APSCALE-Nanopore opens in the web browser
+        if not browser_mode:
+            window = subprocess.Popen([sys.executable, os.path.abspath(__file__), '--window', url], creationflags=no_window, stdout=log, stderr=log)
+            print('APSCALE-Nanopore opens in its own window. Close the window to stop APSCALE-Nanopore.')
+            while window.poll() is None and process.poll() is None:
+                time.sleep(0.5)
+            if process.poll() is not None: # APSCALE-Nanopore was stopped from inside
+                window.terminate()
+                return
+            if window.returncode == 0: # the user closed the window
+                return
+            print('APSCALE-Nanopore cannot open its own window (see the message above). Opening APSCALE-Nanopore in the web browser instead.')
+
+        # 3) Browser mode: APSCALE-Nanopore runs until CTRL + C is pressed in this terminal (or "Quit APSCALE-Nanopore" is clicked)
+        webbrowser.open(url)
+        print(f'APSCALE-Nanopore is running at {url}')
+        print('Closing the browser tab does NOT stop APSCALE-Nanopore. Press CTRL + C here (or click "Quit APSCALE-Nanopore" in APSCALE-Nanopore) to stop it.')
+        process.wait()
+
+    except KeyboardInterrupt:
+        print('Exiting...')
+    finally:
+        stop_server(process)
+
 def main():
     """
     APSCALE nanopore suite
     Command-line tool to process nanopore sequence data.
     """
+
+    # The APSCALE-Nanopore window (started by start_gui as its own process)
+    if len(sys.argv) == 3 and sys.argv[1] == '--window':
+        open_window(sys.argv[2])
+
+    # Create a shortcut on the Desktop
+    if '--shortcut' in sys.argv:
+        try:
+            from apscale_nanopore.apscale_nanopore_shortcut import create_shortcut
+        except ImportError:
+            from apscale_nanopore_shortcut import create_shortcut
+        for path in create_shortcut():
+            print(f'Created: {path}')
+        print('Start APSCALE-Nanopore with a double-click on the shortcut "APSCALE-Nanopore".')
+        return
 
     # Introductory message with usage examples
     message = """
@@ -1250,7 +1400,8 @@ def main():
     $ apscale_nanopore run -p PATH/TO/PROJECT
     $ apscale_nanopore qc -p PATH/TO/PROJECT
     $ apscale_nanopore import_raw_data -p PATH/TO/PROJECT
-    $ apscale_nanopore gui
+    $ apscale_nanopore gui            (own window; "gui dark" for dark mode, "gui --browser" for the web browser)
+    $ apscale_nanopore --shortcut     (Desktop shortcut: start the GUI with a double-click)
 
     """
     print(message)
@@ -1307,6 +1458,8 @@ def main():
                                                     "5:Read table, 6:Tax. assignment ")
     # === Subparser: gui ===
     gui_parser = subparsers.add_parser('gui', help='Open Graphical User Interface.')
+    gui_parser.add_argument('theme', nargs='?', default='light', choices=['light', 'dark'], help='Light or dark mode. [Default: light]')
+    gui_parser.add_argument('--browser', action='store_true', help='Open the GUI in the web browser instead of its own window (e.g. on a server).')
 
     # === Subparser: import_raw_data ===
     import_raw_data_parser = subparsers.add_parser('import_raw_data', help='Load all files from the raw data folder in the demultiplexing sheet.')
@@ -1316,16 +1469,7 @@ def main():
     args = parser.parse_args()
 
     if args.command == 'gui':
-        try:
-            script_dir = os.path.dirname(os.path.abspath(__file__))
-            script_path = os.path.join(script_dir, 'apscale_nanopore_gui.py')
-
-            print('Press CTRL + C to close APSCALE-Nanopore in GUI mode!')
-            subprocess.run(['streamlit', 'run', script_path, '--theme.base', 'dark', '--server.address', 'localhost'])
-
-        except KeyboardInterrupt:
-            print("Exiting...")
-            sys.exit(1)
+        start_gui(args.theme, args.browser)
 
     # Create project
     if args.command == 'create':

@@ -5,7 +5,7 @@ with open("README.md", "r") as fh:
 
 setuptools.setup(
     name="apscale_nanopore", # Replace with your own username
-    version="2.0.0",
+    version="2.2.0",
     author="Till-Hendrik Macher",
     author_email="macher@uni-trier.de",
     description="Advanced Pipeline for Simple yet Comprehensive AnaLysEs of DNA metabarcoding data - Nanopore application",
@@ -27,11 +27,18 @@ setuptools.setup(
                     'plotly >= 6.1.1',
                     'tqdm >= 4.67.1',
                     # Taxonomic assignment
-                    'apscale_blast >= 2.0.6',
+                    'apscale_blast >= 3.0.2',
+                    # APSCALE-blast 3 imports these packages, but does not install them (yet)
+                    'pygbif >= 0.6.4',
+                    'pycountry >= 24.6.1',
+                    'boldigger3 >= 3.0.3',
+                    'lxml_html_clean >= 0.4.2',
+                    'stqdm >= 0.0.5',
                     # GUI
                     'streamlit >= 1.48.1',
                     'playwright >= 1.54.0',
                     'update-checker >= 0.18.0',
+                    'pywebview >= 6.2', # own APSCALE-Nanopore window with APSCALE-Nanopore icon (Windows: Edge WebView2, macOS: WebKit; Linux: needs pywebview[qt], otherwise the browser is used)
                 ],
     include_package_data=True,
     classifiers=[

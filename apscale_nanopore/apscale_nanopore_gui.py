@@ -1,5 +1,6 @@
 import os
 import shutil
+import signal
 import time
 import streamlit as st
 import importlib
@@ -28,6 +29,8 @@ import sys
 from apscale_nanopore.__main__ import apscale_nanopore
 from apscale_nanopore.__main__ import import_raw_data
 from apscale_nanopore.__main__ import quality_report
+# Desktop shortcut to start APSCALE-Nanopore with a double-click (file apscale_nanopore_shortcut.py in the same folder)
+from apscale_nanopore import apscale_nanopore_shortcut
 
 # Apscale blast
 from apscale_blast.a_blastn import main as a_blastn
@@ -341,7 +344,7 @@ def download_seafile_zip(public_url, output_dir="downloads"):
 # Page Setup
 st.set_page_config(
     page_title="APSCALE-Nanopore",
-    page_icon="🧬",
+    page_icon=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'icons', 'apscale_nanopore_icon.png'), # icon of the browser tab
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -362,12 +365,40 @@ def get_update_messages(packages):
             pass # offline or package not installed via pip
     return messages
 
+def refresh_button():
+    # Streamlit only looks for new files when the page reloads: this button reloads the page
+    if st.button("🔄 Refresh files and folders", key='refresh_button'):
+        st.session_state.pop("_last_settings_xlsx", None)
+        st.rerun()
+
 def project_selected():
     # Pages that need a project show this hint
     if project_folder is not None:
         return True
     st.warning('Please select an APSCALE-Nanopore project in the sidebar first.')
     return False
+
+def show_html(html_content, height):
+    # st.components.v1.html is removed in newer Streamlit versions: use st.iframe if available
+    if hasattr(st, 'iframe'):
+        st.iframe(html_content, height=height)
+    else:
+        st.components.v1.html(html_content, height=height, scrolling=True)
+
+def database_expander(available_databases):
+    # Download and open the APSCALE databases (same Database Hub as APSCALE-GUI)
+    with st.expander(f'🗄️ APSCALE databases ({len(available_databases)} available)', expanded=available_databases == {}):
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            if st.button('🌐 Open Database Hub', width='stretch'):
+                webbrowser.open('https://seafile.rlp.net/d/c172d076de1e4c45b594/')
+        with col2:
+            if st.button('📥 Download All Latest Databases', width='stretch'):
+                public_url = 'https://seafile.rlp.net/d/c172d076de1e4c45b594/?p=%2FLatest&mode=list'
+                download_seafile_zip(public_url, database_folder)
+        with col3:
+            if st.button('📂 Open APSCALE database folder', width='stretch'):
+                open_folder(database_folder)
 
 ########################################################################################################################
 # Sidebar: Working directory & Project selection
@@ -455,11 +486,12 @@ with st.sidebar:
             if st.button('📂 Open project folder', width='stretch'):
                 open_folder(project_folder)
 
-    #####################################
-    st.write(""" #### 🔄 Refresh """)
-    if st.button("🔄 Refresh files and folders", width='stretch'):
-        st.session_state.pop("_last_settings_xlsx", None)
-        st.success("Files and folders refreshed.")
+    # Quit: stops APSCALE-Nanopore completely (in its own window, the window is then closed as well)
+    st.divider()
+    if st.button('⏻ Quit APSCALE-Nanopore', width='stretch', help='Stops APSCALE-Nanopore. Running analyses are stopped as well.'):
+        st.info('APSCALE-Nanopore was stopped. You can close this window.')
+        time.sleep(1) # time to show the message
+        os.kill(os.getpid(), signal.SIGTERM)
 
 ########################################################################################################################
 # PAGES
@@ -469,6 +501,7 @@ with st.sidebar:
 # Home
 def page_home():
     st.title('🧬 APSCALE-Nanopore')
+    refresh_button()
     st.markdown('Process your Nanopore DNA metabarcoding raw data from demultiplexing to taxonomic assignment. Use the **pages in the sidebar** to navigate between the steps.')
 
     check_dependencies()
@@ -490,10 +523,21 @@ def page_home():
 
     st.markdown("""
     #### Workflow
-    1. **🧬 APSCALE-Nanopore** – adjust the settings and run the raw data processing (incl. taxonomic assignment).
-    2. **📈 Quality Report** – check the read quality of your raw, demultiplexed or primer-trimmed data.
-    3. **📋 Summary Report** – view the summary report of your project.
+    1. **🧬 APSCALE-Nanopore** – adjust the settings and run the raw data processing (incl. a standard taxonomic assignment).
+    2. **🧭 Database Finder** and **🎯 APSCALE-BLAST** – find a suitable database and assign taxonomy with all APSCALE-blast options (optional: GBIF validation).
+    3. **📈 Quality Report** and **📋 Summary Report** – check the read quality and the results per sample.
+    4. **📊 Data Analysis** – continue with TaxonTableTools2 (the read table and taxonomy table have the same format as in APSCALE).
     """)
+
+    st.write(""" #### Desktop Shortcut """)
+    st.caption('Creates a shortcut "APSCALE-Nanopore" on the Desktop (Windows: also in the Start menu, macOS: also in the Applications folder). '
+               'Then APSCALE-Nanopore can be started with a double-click, without a terminal.')
+    if st.button('🖥️ Create Desktop Shortcut'):
+        try:
+            created = apscale_nanopore_shortcut.create_shortcut()
+            st.success('Created: ' + ', '.join(created))
+        except Exception as error:
+            st.error(f'The shortcut could not be created: {error}')
 
     ############################################################################################################
     st.divider()
@@ -505,6 +549,8 @@ def page_home():
             st.markdown("""
             - [APSCALE-Nanopore](https://github.com/TillMacher/apscale_nanopore)
             - [APSCALE-blast](https://github.com/TillMacher/apscale_blast)
+            - [APSCALE-GUI](https://github.com/TillMacher/apscale_gui)
+            - [TaxonTableTools2](https://github.com/TillMacher/TaxonTableTools2)
             - [VSEARCH](https://github.com/torognes/vsearch)
             - [CUTADAPT](https://github.com/marcelm/cutadapt)
             - [SWARM](https://github.com/torognes/swarm)
@@ -544,6 +590,7 @@ def page_home():
 # APSCALE-Nanopore (raw data processing)
 def page_apscale_nanopore():
     st.title('🧬 APSCALE-Nanopore')
+    refresh_button()
     st.markdown(
         "Adjust the settings of your project and run the raw data processing. Raw files are expected in `1_raw_data/data`. "
         "The settings are stored in the project's settings file and are **saved when you start the analysis**.")
@@ -554,19 +601,7 @@ def page_apscale_nanopore():
 
     # Databases
     available_databases = {Path(i).name: Path(i) for i in glob.glob(str(database_folder / '*')) if Path(i).is_dir()}
-
-    with st.expander(f'🗄️ APSCALE databases ({len(available_databases)} available)', expanded=available_databases == {}):
-        col1, col2, col3 = st.columns(3)
-        with col1:
-            if st.button('🌐 Open Database Hub', width='stretch'):
-                webbrowser.open('https://seafile.rlp.net/d/c172d076de1e4c45b594/')
-        with col2:
-            if st.button('📥 Download All Latest Databases', width='stretch'):
-                public_url = 'https://seafile.rlp.net/d/c172d076de1e4c45b594/?p=%2FLatest&mode=list'
-                download_seafile_zip(public_url, database_folder)
-        with col3:
-            if st.button('📂 Open APSCALE database folder', width='stretch'):
-                open_folder(database_folder)
+    database_expander(available_databases)
 
     raw_data = glob.glob(str(project_folder / '1_raw_data' / 'data' / '*.fastq*'))
     n_raw_data = len(raw_data)
@@ -689,6 +724,8 @@ def page_apscale_nanopore():
             if 'selected_db' not in st.session_state and last_db in database_names:
                 st.session_state['selected_db'] = last_db
             selected_db = st.selectbox(label='Database', key='selected_db', options=database_names)
+            st.caption('Standard settings of APSCALE-blast (database thresholds, if available). '
+                       'For all options (thresholds, filter, re-BLAST, GBIF validation) use the page "🎯 APSCALE-BLAST".')
 
     if st.button('📄 Open settings file', width='stretch'):
         open_file(settings_xlsx)
@@ -744,9 +781,407 @@ def page_apscale_nanopore():
             st.success('Finished APSCALE-Nanopore!')
 
 ########################################################################################################################
+# APSCALE-blast (same as in APSCALE-GUI)
+def run_apscale_blast(project_folder, available_fasta_files, available_databases):
+    # APSCALE-blast is run with its command line interface, so the GUI uses exactly the same options
+    # (thresholds, filter modes, re-BLAST, report) as "apscale_blast -h"
+    st.info('Starting APSCALE-blast! Please refer to the terminal for live outputs!')
+    print('')
+
+    database = available_databases[st.session_state['database']]
+    query_fasta = available_fasta_files[st.session_state['query_fasta']]
+    output_folder = project_folder / '7_taxonomic_assignment' / f'blastn_{query_fasta.name.replace(".fasta", "")}'
+
+    if ' ' in str(database):
+        st.error(
+            "Invalid database path: it contains spaces.\n"
+            "blastn cannot handle paths with whitespace.\n"
+            "Please choose a path without spaces and try again.")
+        return
+
+    cmd = [sys.executable, '-m', 'apscale_blast',
+           '-db', str(database),
+           '-q', str(query_fasta),
+           '-o', str(output_folder),
+           '-n_cores', str(st.session_state['n_cores']),
+           '-task', st.session_state['task'],
+           '-subset_size', str(st.session_state['subset_size']),
+           '-max_target_seqs', str(st.session_state['max_target_seqs']),
+           '-filter', st.session_state['filter_mode'],
+           '-rating_range', str(st.session_state['rating_range']),
+           '-sim_range', str(st.session_state['sim_range']),
+           '-min_coverage', str(st.session_state['min_coverage'])]
+
+    # Masking is enabled by default, "-masking" disables it
+    if st.session_state['masking'] == False:
+        cmd += ['-masking']
+
+    # Thresholds: own values, or the thresholds of db_thresholds.xlsx (all taxa or taxon-specific)
+    if st.session_state['blast_thresholds_choice'] == 'Custom thresholds':
+        cmd += ['-thresholds', st.session_state['custom_thresholds']]
+    else:
+        cmd += ['-threshold_level', st.session_state['threshold_level']]
+
+    # Re-BLAST of low-similarity sequences against a second database
+    if st.session_state['use_reblast'] == True and st.session_state.get('reblast_database') in available_databases:
+        cmd += ['-db2', str(available_databases[st.session_state['reblast_database']]),
+                '-reblast_sim', str(st.session_state['reblast_sim'])]
+
+    print(' '.join(cmd))
+    subprocess.run(cmd)
+
+    st.success(f'Finished APSCALE-blast! Results: "{output_folder}"')
+    print('')
+
+########################################################################################################################
+# Database Finder
+# Only databases that can be built with the APSCALE-blast Database Creator (apscale_blast dbcreator) are recommended.
+# "keywords" are used to find a matching database in the APSCALE_databases folder (folder name contains all keywords).
+
+vertebrate_databases = {
+    '12S rRNA': [
+        {'database': 'MIDORI2 – srRNA (12S)', 'source': 'MIDORI2', 'file': 'MIDORI2_UNIQ_NUC_..._srRNA_BLAST.fasta', 'keywords': ['midori2', 'srrna'], 'recommended': True,
+         'note': 'Curated mitochondrial reference database, best coverage for vertebrate 12S.'},
+        {'database': 'BOLD – 12S', 'source': 'BOLDsystems v5', 'file': 'BOLD_Public....parquet (creates a 12S database)', 'keywords': ['bold', '12s'], 'recommended': False,
+         'note': 'Alternative with fewer 12S sequences.'},
+    ],
+    '16S rRNA': [
+        {'database': 'MIDORI2 – lrRNA (16S)', 'source': 'MIDORI2', 'file': 'MIDORI2_UNIQ_NUC_..._lrRNA_BLAST.fasta', 'keywords': ['midori2', 'lrrna'], 'recommended': True,
+         'note': 'Curated mitochondrial reference database for 16S.'},
+        {'database': 'BOLD – 16S', 'source': 'BOLDsystems v5', 'file': 'BOLD_Public....parquet (creates a 16S database)', 'keywords': ['bold', '16s'], 'recommended': False,
+         'note': 'Alternative with fewer 16S sequences.'},
+    ],
+    'COI': [
+        {'database': 'BOLD – COI', 'source': 'BOLDsystems v5', 'file': 'BOLD_Public....parquet (creates a COI database)', 'keywords': ['bold', 'coi'], 'recommended': True,
+         'note': 'The main DNA barcode reference library for COI.'},
+        {'database': 'MIDORI2 – CO1', 'source': 'MIDORI2', 'file': 'MIDORI2_UNIQ_NUC_..._CO1_BLAST.fasta', 'keywords': ['midori2', 'co1'], 'recommended': False,
+         'note': 'Alternative based on GenBank sequences.'},
+    ],
+    'Cytb': [
+        {'database': 'MIDORI2 – Cytb', 'source': 'MIDORI2', 'file': 'MIDORI2_UNIQ_NUC_..._Cytb_BLAST.fasta', 'keywords': ['midori2', 'cytb'], 'recommended': True,
+         'note': 'Curated mitochondrial reference database for Cytb.'},
+        {'database': 'BOLD – CYTB', 'source': 'BOLDsystems v5', 'file': 'BOLD_Public....parquet (creates a CYTB database)', 'keywords': ['bold', 'cytb'], 'recommended': False,
+         'note': 'Alternative with fewer Cytb sequences.'},
+    ],
+}
+
+invertebrate_databases = {
+    'COI': vertebrate_databases['COI'],
+    '16S rRNA': vertebrate_databases['16S rRNA'],
+    '12S rRNA': [vertebrate_databases['12S rRNA'][0]],
+    '18S rRNA': [
+        {'database': 'SILVA – SSU', 'source': 'SILVA', 'file': 'SILVA_..._SSURef_tax_silva_trunc.fasta.gz', 'keywords': ['silva'], 'recommended': True,
+         'note': 'Comprehensive SSU rRNA database (18S of all eukaryotes).'},
+        {'database': 'BOLD – 18S', 'source': 'BOLDsystems v5', 'file': 'BOLD_Public....parquet (creates an 18S database)', 'keywords': ['bold', '18s'], 'recommended': False,
+         'note': 'Alternative with fewer 18S sequences.'},
+    ],
+}
+
+silva_18s = {'database': 'SILVA – SSU', 'source': 'SILVA', 'file': 'SILVA_..._SSURef_tax_silva_trunc.fasta.gz', 'keywords': ['silva'], 'recommended': True,
+             'note': 'Comprehensive SSU rRNA database (18S of all eukaryotes).'}
+pr2_18s = {'database': 'PR2', 'source': 'PR2', 'file': 'pr2_version_..._SSU_UTAX.fasta.gz', 'keywords': ['pr2'], 'recommended': True,
+           'note': 'Curated 18S database for protists (incl. diatoms and other algae).'}
+
+database_finder = {
+    'Fish': vertebrate_databases,
+    'Amphibians': vertebrate_databases,
+    'Reptiles': vertebrate_databases,
+    'Birds': vertebrate_databases,
+    'Mammals': vertebrate_databases,
+    'Invertebrates (e.g. insects, macroinvertebrates)': invertebrate_databases,
+    'Plants': {
+        'rbcL': [
+            {'database': 'BOLD – rbcL', 'source': 'BOLDsystems v5', 'file': 'BOLD_Public....parquet (creates a rbcL database)', 'keywords': ['bold', 'rbcl'], 'recommended': True,
+             'note': 'Plant DNA barcode reference library for rbcL.'},
+        ],
+        'matK': [
+            {'database': 'BOLD – matK', 'source': 'BOLDsystems v5', 'file': 'BOLD_Public....parquet (creates a matK database)', 'keywords': ['bold', 'matk'], 'recommended': True,
+             'note': 'Plant DNA barcode reference library for matK.'},
+        ],
+        'trnL': [
+            {'database': 'trnL', 'source': 'trnL', 'file': 'trnL.fasta.gz', 'keywords': ['trnl'], 'recommended': True,
+             'note': 'Chloroplast trnL reference database (CRUX / Anacapa).'},
+        ],
+        'ITS2': [
+            {'database': 'ITS2 (vascular plants)', 'source': 'ITS2', 'file': 'ITS2.fasta.gz', 'keywords': ['its2'], 'recommended': True,
+             'note': 'Global ITS2 reference database for vascular plants.'},
+            {'database': 'BOLD – ITS', 'source': 'BOLDsystems v5', 'file': 'BOLD_Public....parquet (creates an ITS database)', 'keywords': ['bold', 'its'], 'recommended': False,
+             'note': 'Alternative (ITS, ITS1 and ITS2 sequences of all groups).'},
+        ],
+    },
+    'Fungi': {
+        'ITS (ITS1/ITS2)': [
+            {'database': 'UNITE', 'source': 'UNITE', 'file': 'UNITE_sh_general_release_..._all_eukaryotes_....fasta.gz', 'keywords': ['unite'], 'recommended': True,
+             'note': 'The reference database for fungal ITS.'},
+            {'database': 'BOLD – ITS', 'source': 'BOLDsystems v5', 'file': 'BOLD_Public....parquet (creates an ITS database)', 'keywords': ['bold', 'its'], 'recommended': False,
+             'note': 'Alternative with fewer fungal ITS sequences.'},
+        ],
+        '18S rRNA': [silva_18s, dict(pr2_18s, recommended=False)],
+    },
+    'Diatoms': {
+        'rbcL': [
+            {'database': 'Diat.barcode', 'source': 'DiatBarcode', 'file': '..._Diat.barcode_release-version_....xlsx', 'keywords': ['diat'], 'recommended': True,
+             'note': 'Curated rbcL reference database for diatoms (freshwater biomonitoring).'},
+        ],
+        '18S rRNA': [pr2_18s, dict(silva_18s, recommended=False)],
+    },
+    'Protists': {
+        '18S rRNA': [pr2_18s, dict(silva_18s, recommended=False)],
+    },
+    'Bacteria & Archaea': {
+        '16S rRNA': [
+            {'database': 'SILVA – SSU', 'source': 'SILVA', 'file': 'SILVA_..._SSURef_tax_silva_trunc.fasta.gz', 'keywords': ['silva'], 'recommended': True,
+             'note': 'Comprehensive SSU rRNA database (16S of bacteria and archaea).'},
+        ],
+    },
+    'All eukaryotes (universal 18S)': {
+        '18S rRNA': [silva_18s, dict(pr2_18s, recommended=False)],
+    },
+}
+
+def find_local_databases(keywords):
+    # Folders in APSCALE_databases whose name contains all keywords
+    if not database_folder.exists():
+        return []
+    return [f.name for f in database_folder.iterdir() if f.is_dir() and all(k in f.name.lower() for k in keywords)]
+
+def page_database_finder():
+    st.title('🧭 Database Finder')
+    refresh_button()
+    st.markdown(
+        "Find a suitable reference database for your **taxonomic group** and **marker**. "
+        "Only databases that can be built with the **APSCALE-blast Database Creator** are recommended.")
+
+    other = 'Other'
+    col1, col2 = st.columns(2)
+    with col1:
+        group = st.selectbox('Taxonomic group:', list(database_finder.keys()) + [other], key='finder_group')
+    with col2:
+        markers = list(database_finder[group].keys()) if group != other else []
+        marker = st.selectbox('Marker:', markers + [other], key='finder_marker')
+
+    if group == other or marker == other:
+        st.warning(
+            'No database from the Database Creator fits this combination. '
+            'Please build a **custom database** in the Database Creator ("🧬 Custom APSCALE database") '
+            'from your own sequences (.fasta or .xlsx with taxonomy).')
+    else:
+        st.write(f'#### Databases for {group} – {marker}')
+        for entry in database_finder[group][marker]:
+            with st.container(border=True):
+                label = '✅ Recommended' if entry['recommended'] else '➖ Alternative'
+                st.markdown(f"**{entry['database']}** · {label}")
+                st.write(entry['note'])
+                st.caption(f"Database Creator: \"{entry['source']}\" · input file: {entry['file']}")
+                local_databases = find_local_databases(entry['keywords'])
+                if local_databases:
+                    st.success('Already in your APSCALE_databases folder: ' + ', '.join(local_databases))
+                else:
+                    st.info('Not found in your APSCALE_databases folder. Download it from the Database Hub (if available) or build it with the Database Creator.')
+
+    st.divider()
+    col1, col2 = st.columns(2)
+    with col1:
+        if st.button('🗃️ Open Database Creator', type='primary', width='stretch'):
+            cmd = [sys.executable, '-m', 'apscale_blast', 'dbcreator']
+            if sys.platform != "win32":
+                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, preexec_fn=os.setpgrp)
+            else:
+                subprocess.Popen(cmd, creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+            st.success("Database Creator started — it will open in a new browser tab.")
+    with col2:
+        if st.button('🌐 Open Database Hub', key='finder_hub', width='stretch'):
+            webbrowser.open('https://seafile.rlp.net/d/c172d076de1e4c45b594/')
+
+########################################################################################################################
+# APSCALE-BLAST
+def page_apscale_blast():
+    st.title('🎯 APSCALE-BLAST')
+    refresh_button()
+    st.markdown(
+        "Assign taxonomy to the sequences of your read table using **blastn** against a local APSCALE database. "
+        "The results (taxonomy table, report and methods text) are written to `7_taxonomic_assignment/blastn_...`.")
+    if not project_selected():
+        return
+
+    # Databases
+    available_databases = {Path(i).name: Path(i) for i in glob.glob(str(database_folder / '*')) if Path(i).is_dir()}
+    available_fasta_files = {Path(i).name:Path(i) for i in glob.glob(str(project_folder / '6_read_table' / 'data' / '*.fasta'))}
+
+    database_expander(available_databases)
+
+    if available_fasta_files == {}:
+        st.info('No read table FASTA files found. Please build the read table first ("🧬 APSCALE-Nanopore").')
+        return
+    if available_databases == {}:
+        st.info('No APSCALE databases found. Please download a database first (see above).')
+        return
+
+    st.write('#### 1) Settings')
+    col_left, col_right = st.columns(2)
+    with col_left:
+        # Database & query
+        with st.expander("🗄️ Database & Query", expanded=True):
+            st.selectbox(label='Database', key='database', options=sorted(available_databases.keys()))
+            st.selectbox(label='Query FASTA', key='query_fasta', options=sorted(available_fasta_files.keys()))
+
+        # Thresholds of the selected database
+        selected_database = available_databases[st.session_state['database']]
+        thresholds_xlsx = selected_database / 'db_thresholds.xlsx'
+        with st.expander("⚖️ Thresholds", expanded=True):
+            # Options: thresholds of db_thresholds.xlsx (all taxa + each available taxonomic level), or own values
+            threshold_options = {}
+            if thresholds_xlsx.exists():
+                thresholds_df = pd.read_excel(thresholds_xlsx, sheet_name=0).fillna('')
+                all_row = thresholds_df[thresholds_df['Taxon'] == 'All'].iloc[0]
+                all_values = ', '.join([str(round(float(all_row[level]), 1)) for level in ['species', 'genus', 'family', 'order', 'class']])  # column names as in db_thresholds.xlsx
+                threshold_options[f'Database thresholds – all taxa ({all_values}) – recommended'] = 'all'
+                for level in ['phylum', 'class', 'order', 'family', 'genus']:
+                    if level in thresholds_df['Level'].values:
+                        threshold_options[f'Database thresholds – {level}-specific'] = level
+            else:
+                threshold_options['Default thresholds (98, 95, 90, 87, 85)'] = 'all'
+            threshold_options['Custom thresholds'] = 'custom'
+
+            # Default: the thresholds of the database (first option) - also every time another database is selected
+            if st.session_state.get('blast_thresholds_database') != selected_database or st.session_state.get('blast_thresholds_choice') not in threshold_options:
+                st.session_state['blast_thresholds_choice'] = list(threshold_options.keys())[0]
+                st.session_state['blast_thresholds_database'] = selected_database
+            st.selectbox('Similarity thresholds (species, genus, family, order, class):', list(threshold_options.keys()), key='blast_thresholds_choice',
+                         help='The database thresholds are calculated for each database with the Database Optimiser (db_thresholds.xlsx). '
+                              'With taxon-specific thresholds, each sequence gets the thresholds of its taxon (e.g. its class); '
+                              'taxa based on less than 50 sequences use the thresholds of all taxa.')
+            st.session_state['threshold_level'] = threshold_options[st.session_state['blast_thresholds_choice']]
+
+            if st.session_state['blast_thresholds_choice'] == 'Custom thresholds':
+                st.text_input('Thresholds (comma-separated):', value='98,95,90,87,85', key='custom_thresholds')
+            elif st.session_state['threshold_level'] != 'all':
+                # Show the taxon-specific thresholds of the selected level
+                level = st.session_state['threshold_level']
+                st.dataframe(thresholds_df[thresholds_df['Level'] == level], hide_index=True, height=200)
+
+            if not thresholds_xlsx.exists():
+                st.warning(f'No database-specific thresholds (db_thresholds.xlsx) found for "{selected_database.name}". '
+                           'We recommend to calculate them once with the Database Optimiser (may take a while).')
+                if st.button('📐 Calculate thresholds (Database Optimiser)', width='stretch'):
+                    st.info('Starting the Database Optimiser! Please refer to the terminal for live outputs!')
+                    subprocess.run([sys.executable, '-m', 'apscale_blast', 'dboptimiser', '-db', str(selected_database),
+                                    '-n_cores', str(max(1, multiprocessing.cpu_count() - 2))])
+                    st.rerun()
+
+    with col_right:
+        # Filter settings
+        with st.expander("🔍 Filter", expanded=True):
+            filter_mode_dict = {'1: similarity → e-value → rating (optional)': "1",
+                                '2: e-value → similarity → rating (optional)': "2",
+                                '3: similarity → rating (optional)': "3",
+                                '4: query identity (similarity × coverage) → bit score → rating (optional)': "4"}
+            filter_mode_key = st.selectbox(label='Filter mode', key='filter_mode_key', options=list(filter_mode_dict.keys()), index=1)
+            st.session_state["filter_mode"] = filter_mode_dict[filter_mode_key]
+            col1, col2 = st.columns(2)
+            with col1:
+                st.selectbox(label='Masking', key='masking', options=[True, False], index=0)
+                st.selectbox(label='Rating range', key='rating_range', options=[i for i in range(0, 11)], index=5)
+            with col2:
+                st.number_input(label='Minimum query coverage (%)', key='min_coverage', min_value=0, max_value=100, value=80,
+                                help='Shorter local alignments are ignored, even if their similarity is higher.')
+                st.selectbox(label='Similarity range', key='sim_range', options=[i for i in range(0, 11)], index=0)
+        # General settings
+        with st.expander("⚙️ General settings", expanded=False):
+            col1, col2 = st.columns(2)
+            with col1:
+                st.text_input(label='n_cores', key='n_cores', value=max(1, multiprocessing.cpu_count()-2))  # at least 1 core
+                st.text_input(label='subset_size', key='subset_size', value=100)
+            with col2:
+                st.selectbox(label='Task', key='task', options=['blastn', 'megablast', 'dc-megablast'], index=1)
+                st.text_input(label='max_target_seqs', key='max_target_seqs', value=20)
+        # Re-BLAST
+        with st.expander("🔁 Re-BLAST (optional)", expanded=False):
+            st.toggle('Re-BLAST low-similarity sequences against a second database', key='use_reblast',
+                      help='Sequences below the similarity, without a species-level assignment, or ambiguous within a genus (F2/F3) '
+                           'are BLASTed again against the second database.')
+            other_databases = [i for i in sorted(available_databases.keys()) if i != st.session_state['database']]
+            if st.session_state['use_reblast'] == True:
+                if other_databases == []:
+                    st.warning('Please download a second database first.')
+                else:
+                    st.selectbox('Second database', key='reblast_database', options=other_databases)
+                    st.number_input('Re-BLAST sequences below this similarity (%)', key='reblast_sim', min_value=0.0, max_value=100.0, value=99.0)
+
+    # Run blast
+    st.write('#### 2) Run APSCALE-BLAST')
+    if st.session_state['blast_thresholds_choice'] == 'Custom thresholds' and len(st.session_state['custom_thresholds'].split(',')) != 5:
+        st.error('Please enter 5 comma-separated thresholds (species, genus, family, order, class).')
+    elif st.button(f'🎯 Start taxonomic assignment', type='primary', width='stretch'):
+        run_apscale_blast(project_folder, available_fasta_files, available_databases)
+
+    ############################################################################################################
+    st.write('#### 3) GBIF validation (optional)')
+    st.markdown('Validate the species assignments with GBIF occurrences in your study area (flags F5–F7), or only replace synonyms by their accepted names.')
+    taxonomy_tables = {}
+    for blast_folder in sorted(glob.glob(str(project_folder / '7_taxonomic_assignment' / '*'))):
+        for file in sorted(Path(blast_folder).glob('*.xlsx')):
+            if ('_taxonomy' in file.name or file.name.endswith('_reblast.xlsx')) and '_gbif' not in file.name and not file.name.startswith('~$'):
+                taxonomy_tables[f'{Path(blast_folder).name}/{file.name}'] = file
+
+    if taxonomy_tables == {}:
+        st.info('No APSCALE-blast taxonomy tables found yet. Please run APSCALE-BLAST first.')
+        return
+
+    with st.container(border=True):
+        col1, col2 = st.columns(2)
+        with col1:
+            st.selectbox('Taxonomy table', key='gbif_table', options=list(taxonomy_tables.keys()))
+            gbif_mode = st.selectbox('Mode', key='gbif_mode', options=['Occurrence validation', 'Synonyms only'])
+        with col2:
+            if gbif_mode == 'Occurrence validation':
+                area = st.selectbox('Search area', key='gbif_area', options=['Countries', 'Continent', 'Latitude, longitude, radius'])
+                if area == 'Countries':
+                    st.text_input('Countries (comma-separated ISO codes)', key='gbif_countries', value='DE,LU,FR')
+                elif area == 'Continent':
+                    st.selectbox('Continent', key='gbif_continent', options=['europe', 'africa', 'asia', 'north_america', 'south_america', 'oceania', 'antarctica'])
+                else:
+                    st.text_input('Latitude, longitude, radius (km)', key='gbif_latlonrad', value='50.1,6.2,100')
+        if gbif_mode == 'Occurrence validation':
+            col1, col2, col3, col4 = st.columns(4)
+            with col1:
+                st.number_input('Minimum similarity (%)', key='gbif_similarity', min_value=0.0, max_value=100.0, value=98.0)
+            with col2:
+                st.checkbox('Habitat', key='gbif_habitat', help='Fetch the habitat of each species from GBIF.')
+            with col3:
+                st.checkbox('Flag 7', key='gbif_f7', help='Species occurrences of the same genus.')
+            with col4:
+                st.checkbox('Suggestions only', key='gbif_suggest', help='Do not replace species: GBIF-based changes are only reported in the '
+                                                                          '"GBIF suggestion" column (recommended for poorly documented regions).')
+
+        if st.button('🌿 Start GBIF validation', width='stretch'):
+            cmd = [sys.executable, '-m', 'apscale_blast', 'gbif', '-q', str(taxonomy_tables[st.session_state['gbif_table']])]
+            if gbif_mode == 'Synonyms only':
+                cmd += ['-synonyms']
+            else:
+                if area == 'Countries':
+                    cmd += ['-countries', st.session_state['gbif_countries'].replace(' ', '')]
+                elif area == 'Continent':
+                    cmd += ['-continent', st.session_state['gbif_continent']]
+                else:
+                    cmd += ['-latlonrad', st.session_state['gbif_latlonrad'].replace(' ', '')]
+                cmd += ['-similarity', str(st.session_state['gbif_similarity'])]
+                if st.session_state['gbif_habitat']:
+                    cmd += ['-habitat']
+                if st.session_state['gbif_f7']:
+                    cmd += ['-f7']
+                if st.session_state['gbif_suggest']:
+                    cmd += ['-suggest']
+            st.info('Starting the GBIF validation! Please refer to the terminal for live outputs!')
+            print(' '.join(cmd))
+            subprocess.run(cmd)
+            st.success('Finished GBIF validation! The results ("..._gbif.xlsx") are saved next to the taxonomy table.')
+
+########################################################################################################################
 # Quality Report
 def page_quality_report():
     st.title('📈 Quality Report')
+    refresh_button()
     st.markdown(
         "Create quality reports (PHRED scores and read lengths) for your raw, demultiplexed or primer-trimmed data. "
         "The reports are written to `8_nanopore_report/data`.")
@@ -785,7 +1220,7 @@ def page_quality_report():
         if selected_files:
             with open(selected_files[0], "r", encoding="utf-8") as f:
                 html_content = f.read()
-            st.components.v1.html(html_content, height=550, scrolling=True)
+            show_html(html_content, height=550)
         else:
             st.info('This plot is not available for the selected report.')
 
@@ -793,6 +1228,7 @@ def page_quality_report():
 # Summary Report
 def page_summary_report():
     st.title('📋 Summary Report')
+    refresh_button()
     st.markdown('The summary report is automatically created and updated when running APSCALE-Nanopore.')
     if not project_selected():
         return
@@ -807,7 +1243,37 @@ def page_summary_report():
         if file.exists():
             with open(file, "r", encoding="utf-8") as f:
                 html_content = f.read()
-            st.components.v1.html(html_content, height=800, scrolling=True)
+            show_html(html_content, height=800)
+
+########################################################################################################################
+# Data Analysis
+def page_data_analysis():
+    st.title('📊 Data Analysis')
+    refresh_button()
+    st.markdown("Continue with the analysis of your processed data.")
+    if not project_selected():
+        return
+
+    with st.container(border=True):
+        st.write('#### 🐙 TaxonTableTools2')
+        st.write(
+            "TaxonTableTools2 (TTT) is an easy-to-use graphical software designed for the analysis "
+            "and visualization of DNA metabarcoding data. It enables biologists and researchers "
+            "without bioinformatics experience to explore taxonomic datasets quickly, reproducibly, "
+            "and interactively through a modern graphical user interface."
+            )
+        # The tables have the same format as the APSCALE tables: import them with the format "APSCALE"
+        read_tables = sorted(glob.glob(str(project_folder / '6_read_table' / '*_read_table.xlsx')))
+        taxonomy_tables = sorted(glob.glob(str(project_folder / '7_taxonomic_assignment' / '*' / '*_taxonomy.xlsx')))
+        st.markdown(
+            "Import the **read table** and the **taxonomy table** in TTT with the import format **\"APSCALE\"** "
+            "(same format as the APSCALE tables):")
+        st.markdown('\n'.join([f'- Read table: `{Path(i).relative_to(project_folder)}`' for i in read_tables] +
+                              [f'- Taxonomy table: `{Path(i).relative_to(project_folder)}`' for i in taxonomy_tables]))
+        if read_tables == [] or taxonomy_tables == []:
+            st.info('Please run APSCALE-Nanopore and the taxonomic assignment first.')
+        if st.button('Learn More', width='stretch'):
+            webbrowser.open("https://github.com/TillMacher/TaxonTableTools2")
 
 ########################################################################################################################
 # Navigation
@@ -819,9 +1285,16 @@ pages = {
     'Raw Data Processing': [
         st.Page(page_apscale_nanopore, title='APSCALE-Nanopore', icon='🧬', url_path='apscale_nanopore'),
     ],
+    'Taxonomic Assignment': [
+        st.Page(page_database_finder, title='Database Finder', icon='🧭', url_path='database_finder'),
+        st.Page(page_apscale_blast, title='APSCALE-BLAST', icon='🎯', url_path='apscale_blast'),
+    ],
     'Reports': [
         st.Page(page_quality_report, title='Quality Report', icon='📈', url_path='quality_report'),
         st.Page(page_summary_report, title='Summary Report', icon='📋', url_path='summary_report'),
+    ],
+    'Downstream': [
+        st.Page(page_data_analysis, title='Data Analysis', icon='📊', url_path='data_analysis'),
     ],
 }
 
