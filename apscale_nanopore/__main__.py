@@ -48,6 +48,13 @@ def check_cpu_count(cpu_count):
     else:
         return cpu_count
 
+def mean_read_quality(phred_scores):
+    # Mean quality of a read, calculated as in Dorado, chopper and NanoFilt: average of the error probabilities, converted back to a Q-score.
+    # (The plain average of the Q-values overrates bad reads, because Q-values are logarithmic:
+    #  e.g. reads with 95% identity (~Q13) have an average Q-value of ~28.)
+    mean_error = np.mean(10 ** (-np.array(phred_scores) / 10))
+    return -10 * np.log10(mean_error)
+
 def count_fasta_sequences(fasta_file):
     # Count the sequences of a fasta file (more robust than reading the vsearch output)
     if not Path(fasta_file).exists():
@@ -101,7 +108,7 @@ def quality_report(project_folder, sub_folder):
             for record in SeqIO.parse(handle, "fastq"):
                 phred_scores = record.letter_annotations["phred_quality"]
                 if phred_scores:
-                    mean_q = math.ceil(np.mean(phred_scores))
+                    mean_q = math.ceil(mean_read_quality(phred_scores))
                 else:
                     mean_q = 0
                 mean_qualities.append(mean_q)
@@ -238,16 +245,21 @@ def open_file(filepath):
     else:  # Linux and others
         subprocess.run(['xdg-open', filepath])
 
+# Folders of an APSCALE-Nanopore project. Only these folders get a "data" folder:
+# 7_taxonomic_assignment contains one folder per taxonomic assignment, 9_results the taxon table for TaxonTableTools2
+project_folders = ['1_raw_data', '2_index_demultiplexing', '3_primer_trimming', '4_quality_filtering', '5_clustering_denoising',
+                   '6_read_table', '7_taxonomic_assignment', '8_nanopore_report', '9_results']
+data_folders = ['1_raw_data', '2_index_demultiplexing', '3_primer_trimming', '4_quality_filtering', '5_clustering_denoising',
+                '6_read_table', '8_nanopore_report']
+
 def create_project(project_folder, project_name):
 
-    # Create subfolders
-    sub_folders = ['1_raw_data', '2_index_demultiplexing', '3_primer_trimming', '4_quality_filtering', '5_clustering_denoising', '6_read_table', '7_taxonomic_assignment', '8_nanopore_report']
-
-    for folder in sub_folders:
-        folder_path = project_folder.joinpath(folder)
-        os.makedirs(folder_path, exist_ok=True)
-        data_folder_path = folder_path.joinpath('data')
-        os.makedirs(data_folder_path, exist_ok=True)
+    # Create subfolders (with a "data" folder where it is used)
+    for folder in project_folders:
+        if folder in data_folders:
+            os.makedirs(project_folder.joinpath(folder, 'data'), exist_ok=True)
+        else:
+            os.makedirs(project_folder.joinpath(folder), exist_ok=True)
         print(f'{datetime.now().strftime("%H:%M:%S")} - Created "{folder}" folder.')
 
     res = input('Is your data already demultiplexed (y/n): ')
@@ -424,6 +436,7 @@ def apscale_nanopore_watch_folder(project_folder, settings_df, demultiplexing_df
                 # =======# Create report #=======#
                 print(f'{datetime.now().strftime("%H:%M:%S")} - Collecting results...')
                 create_report(project_folder)
+                create_taxon_table(project_folder)
                 print(f'{datetime.now().strftime("%H:%M:%S")} - Finished creating summary report!')
                 print('')
 
@@ -536,6 +549,9 @@ def apscale_nanopore(project_folder, settings_df, demultiplexing_df, steps, skip
     print(f'{datetime.now().strftime("%H:%M:%S")} - Collecting results...')
     create_report(project_folder)
     print(f'{datetime.now().strftime("%H:%M:%S")} - Finished creating summary report!')
+
+    # =======# Taxon table for TaxonTableTools2 #=======#
+    create_taxon_table(project_folder)
     print('')
 
 def cutadapt_index_demultiplexing(project_folder, main_file, settings_df, demultiplexing_df):
@@ -809,7 +825,7 @@ def python_quality_filtering(project_folder, file, settings_df, demultiplexing_d
             read_length = len(record.seq)
             if not phred_scores:
                 continue
-            if np.mean(phred_scores) >= int(trunc_val) and int(min_len) <= read_length <= int(max_len):
+            if mean_read_quality(phred_scores) >= float(trunc_val) and int(min_len) <= read_length <= int(max_len):
                 fasta_record = SeqRecord(
                     Seq(str(record.seq)),
                     id=record.id,
@@ -1168,6 +1184,56 @@ def apscale_taxonomic_assignment(project_folder, settings_df):
             print(f"{datetime.now():%H:%M:%S} - Error: APSCALE-blast failed: {e}")
             return
 
+def create_taxon_table(project_folder, taxonomy_table_file=None, table_name=None):
+    # Taxon table for TaxonTableTools2 (TTT): the read table and the taxonomy table merged into one file,
+    # exactly as TTT does it ("Create Taxon Table", import format "APSCALE"). Saved as 9_results/<name>_TTT.xlsx
+    project_name = project_folder.name.replace('_apscale_nanopore', '')
+    read_table_file = project_folder.joinpath('6_read_table', f'{project_name}_read_table.parquet.snappy')
+    if taxonomy_table_file is None:
+        taxonomy_table_file = project_folder.joinpath('7_taxonomic_assignment', project_name, f'{project_name}_taxonomy.xlsx')
+    if table_name is None:
+        table_name = project_name
+    if not read_table_file.exists() or not Path(taxonomy_table_file).exists():
+        print(f'{datetime.now():%H:%M:%S} - No taxon table created (it needs the read table and the taxonomic assignment).')
+        return
+
+    read_table_df = pd.read_parquet(read_table_file)
+    taxonomy_table_df = pd.read_excel(taxonomy_table_file)
+
+    # Verify the tables (as in TTT)
+    expected_columns = ["unique ID", "Kingdom", "Phylum", "Class", "Order", "Family", "Genus", "Species", "Similarity", "E-value", "Flag", "Ambiguous taxa", "Status"]
+    missing = [col for col in expected_columns if col not in taxonomy_table_df.columns]
+    if missing:
+        print(f'{datetime.now():%H:%M:%S} - Error: No taxon table created, the taxonomy table has no column(s) {", ".join(missing)}.')
+        return
+    if sorted(read_table_df['hash'].values.tolist()) != sorted(taxonomy_table_df['unique ID'].values.tolist()):
+        print(f'{datetime.now():%H:%M:%S} - Error: No taxon table created, the hashes of the read table and the taxonomy table do not match. '
+              'Please run the taxonomic assignment again (e.g. after the read table was created again).')
+        return
+
+    # "Taxon Table" sheet: taxonomy, sequence and reads per sample
+    col = read_table_df.pop('sequence')
+    read_table_df.insert(1, 'sequence', col)
+    merged_df = taxonomy_table_df.merge(read_table_df, left_on='unique ID', right_on='hash', how='inner').drop(columns=['hash'])
+    merged_df = merged_df.rename(columns={'unique ID': 'Hash', 'sequence': 'Seq', 'evalue': 'Evalue'})
+
+    # "Metadata Table" sheet: one row per sample (the sample name is split at "_")
+    samples = merged_df.columns.tolist()[merged_df.columns.tolist().index('Seq') + 1:]
+    metadata_df = pd.DataFrame([[i] + i.split('_') for i in samples])
+    metadata_df = metadata_df.rename(columns={0: 'Samples'})
+    metadata_df.insert(loc=1, column='Date', value='')
+    metadata_df.insert(loc=1, column='Longitude', value='')
+    metadata_df.insert(loc=1, column='Latitude', value='')
+
+    results_folder = project_folder.joinpath('9_results')
+    os.makedirs(results_folder, exist_ok=True)
+    output_file = results_folder.joinpath(f'{table_name}_TTT.xlsx')
+    with pd.ExcelWriter(output_file, engine='openpyxl') as writer:
+        merged_df.to_excel(writer, sheet_name='Taxon Table', index=False)
+        metadata_df.to_excel(writer, sheet_name='Metadata Table', index=False)
+    print(f'{datetime.now():%H:%M:%S} - Saved the taxon table for TaxonTableTools2: {output_file}')
+    return output_file
+
 def create_report(project_folder):
     # collect information
     project_name = project_folder.name.replace('_apscale_nanopore', '')
@@ -1281,6 +1347,24 @@ def stop_server(process):
         except subprocess.TimeoutExpired:
             process.kill()
 
+def webview2_installed():
+    # Windows: the own window needs the Microsoft Edge WebView2 Runtime.
+    # It is missing e.g. in Windows Sandbox (Windows 10 and 11) and on some older Windows 10 PCs.
+    # (check as recommended by Microsoft: version number of the runtime in the registry)
+    import winreg
+    key = r'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    for root, path in [(winreg.HKEY_LOCAL_MACHINE, 'SOFTWARE\\WOW6432Node\\' + key),
+                       (winreg.HKEY_LOCAL_MACHINE, 'SOFTWARE\\' + key),
+                       (winreg.HKEY_CURRENT_USER, 'Software\\' + key)]:
+        try:
+            with winreg.OpenKey(root, path) as registry_key:
+                version = winreg.QueryValueEx(registry_key, 'pv')[0]
+                if version and version != '0.0.0.0':
+                    return True
+        except OSError:
+            pass
+    return False
+
 def open_window(url):
     # The APSCALE-Nanopore window (runs as its own process, started by start_gui)
     try:
@@ -1288,6 +1372,11 @@ def open_window(url):
     except ImportError:
         print('pywebview is not installed (pip install pywebview).')
         sys.exit(2)
+    if os.name == 'nt' and not webview2_installed():
+        # without WebView2 the window cannot be opened: the program opens in the web browser instead (see main)
+        print('The Microsoft Edge WebView2 Runtime is not installed (needed for the own window).')
+        print('To get the own window, install it from https://developer.microsoft.com/microsoft-edge/webview2/ ("Evergreen Bootstrapper").')
+        sys.exit(3)
     webview.settings['ALLOW_DOWNLOADS'] = True # e.g. "Download plot as png" in the plot toolbar
 
     # Program icon and name in the Dock / taskbar (instead of the Python logo)
@@ -1323,7 +1412,12 @@ def start_gui(theme, browser_mode):
     script_path = os.path.join(script_dir, 'apscale_nanopore_gui.py')
     port = free_port()
     url = f'http://localhost:{port}'
-    command = [sys.executable, '-m', 'streamlit', 'run', script_path,
+    # Started with the shortcut on Windows (pythonw.exe): run the server with python.exe (its terminal window stays hidden, see no_window).
+    # Programs started by pythonw.exe have no error output. The parallel workers (joblib) need it and would crash.
+    python = sys.executable
+    if os.name == 'nt' and os.path.basename(python).lower() == 'pythonw.exe':
+        python = os.path.join(os.path.dirname(python), 'python.exe')
+    command = [python, '-m', 'streamlit', 'run', script_path,
                '--theme.base', theme,
                '--server.address', 'localhost',
                '--server.port', str(port),

@@ -5,11 +5,15 @@
 Metabarcoding pipeline for **Oxford Nanopore** data, based on [APSCALE](https://github.com/DominikBuchner/apscale). APSCALE-Nanopore takes you from the raw Nanopore reads to the read table and the taxonomic assignment: index demultiplexing, primer trimming, quality filtering, clustering/denoising, read table and taxonomic assignment with [APSCALE-blast](https://github.com/TillMacher/apscale_blast). It can be used with a graphical user interface (runs in its own window) or from the command line, and also supports live processing during sequencing.
 
 * **Input:** Nanopore sequencing data (`.fastq` or `.fastq.gz`), demultiplexed or not
-* **Output:** read table (`.xlsx`/`.parquet`), OTU/ESV sequences (`.fasta`), taxonomy table (`.xlsx`) and quality/summary reports (`.html`) in your project folder. The read table and taxonomy table have the same format as in APSCALE, so they can be imported directly into [TaxonTableTools2](https://github.com/TillMacher/TaxonTableTools2) (import format "APSCALE")
+* **Output:** read table (`.xlsx`/`.parquet`), OTU/ESV sequences (`.fasta`), taxonomy table (`.xlsx`) and quality/summary reports (`.html`) in your project folder, and a ready-to-use **taxon table** for [TaxonTableTools2](https://github.com/TillMacher/TaxonTableTools2) in `9_results` (read table and taxonomy merged, exactly as TTT creates it)
 
 ## Installation
 
-The easiest way is the conda environment of the [APSCALE installer](https://github.com/TillMacher/apscale_installer), which installs APSCALE-Nanopore and all its dependencies (APSCALE-blast, cutadapt, VSEARCH, SWARM, BLAST+).
+1. **Install Miniforge** (once): [Windows](https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Windows-x86_64.exe) · [macOS (Apple silicon)](https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-MacOSX-arm64.pkg) · [macOS (Intel)](https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-MacOSX-x86_64.pkg)
+2. **Download the installer: [env_installers.zip](https://github.com/TillMacher/metabarcoding101/raw/main/env_installers.zip)** and unzip it.
+3. **Double-click the installer:** `W11/Install_metabarcoding101.bat` (Windows) or `Mac/Install_metabarcoding101.command` (macOS).
+
+It installs APSCALE-Nanopore, all other APSCALE tools, TaxonTableTools2 and VSEARCH, SWARM and BLAST+ into one conda environment called `metabarcoding101`. To update, run the installer again. Linux or problems? See the [installation guide](https://metabarcoding101.readthedocs.io/en/latest/00_getting-started/index.html).
 
 Alternatively, install via pip (Python ≥ 3.10):
 
@@ -19,13 +23,13 @@ pip install apscale_nanopore
 
 With pip, [VSEARCH](https://github.com/torognes/vsearch), [SWARM](https://github.com/torognes/swarm) and [BLAST+](https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/) must be installed separately and be available in your PATH. APSCALE-Nanopore checks whether they are installed and tells you what is missing.
 
-To download all databases at once from the GUI, the browser used for the download must be installed once:
+To download all databases at once from the GUI, the browser used for the download must be installed once (already included in the installer):
 
 ```
 playwright install chromium
 ```
 
-To update:
+To update a pip installation:
 
 ```
 pip install --upgrade apscale_nanopore
@@ -34,7 +38,7 @@ pip install --upgrade apscale_nanopore
 ## Graphical user interface
 
 ```
-conda activate apscale4
+conda activate metabarcoding101
 apscale_nanopore gui
 ```
 
@@ -43,7 +47,7 @@ APSCALE-Nanopore opens in its own window. To stop APSCALE-Nanopore, close the wi
 **Start APSCALE-Nanopore with a double-click (no terminal):** run once
 
 ```
-conda activate apscale4
+conda activate metabarcoding101
 apscale_nanopore --shortcut
 ```
 
@@ -53,7 +57,7 @@ This creates a shortcut "APSCALE-Nanopore" with the APSCALE-Nanopore icon on the
 * `apscale_nanopore gui --browser`: open APSCALE-Nanopore in the web browser instead (e.g. on a server). Closing the browser tab does not stop APSCALE-Nanopore: press CTRL + C in the terminal or click "⏻ Quit APSCALE-Nanopore".
 * Linux: the own window needs Qt (`pip install "pywebview[qt]"`); without it, APSCALE-Nanopore opens in the web browser.
 
-Enter the path to your projects folder (e.g. an empty folder named `APSCALE_projects`) in the sidebar, create the database folder, and create or select a project. Click **"🔄 Refresh files and folders"** at the top of each page when you have added new files.
+Click **"📂 Select projects folder"** in the sidebar and select your projects folder (e.g. an empty folder named `APSCALE_projects`; it is remembered for the next start). The database folder is created automatically. Then create or select a project. Click **"🔄 Refresh files and folders"** at the top of each page when you have added new files.
 
 ### Pages
 
@@ -71,8 +75,11 @@ Enter the path to your projects folder (e.g. an empty folder named `APSCALE_proj
 * **Quality Report:** create and view quality plots (mean PHRED score, read length, quality vs. length) for the raw, demultiplexed or primer-trimmed data
 * **Summary Report:** reads and OTUs/ESVs per sample, created automatically after each run
 
+**Simulation**
+* **Simulation:** create test datasets of different qualities with [Badread](https://github.com/rrwick/Badread) to test the accuracy of APSCALE-Nanopore (see "Simulated test datasets" below)
+
 **Downstream**
-* **Data Analysis:** shows which read table and taxonomy table to import into [TaxonTableTools2](https://github.com/TillMacher/TaxonTableTools2)
+* **Data Analysis:** lists the ready-to-use taxon tables for [TaxonTableTools2](https://github.com/TillMacher/TaxonTableTools2) in `9_results`
 
 Live processing during sequencing is only available from the command line (see below).
 
@@ -182,6 +189,26 @@ Create quality plots for the raw, demultiplexed or primer-trimmed data (you are 
 apscale_nanopore qc -p PATH/TO/My_project_apscale_nanopore
 ```
 
+## Simulated test datasets
+
+APSCALE-Nanopore can simulate Nanopore datasets with [Badread](https://github.com/rrwick/Badread) to test its accuracy: in the GUI on the page **🧪 Simulation**, or from the command line. Badread must be installed once: `conda install -c conda-forge -c bioconda badread`.
+
+* **Input:** a FASTA file with the barcode sequences (the region between the primers), e.g. exported from [TaxonTableTools2](https://github.com/TillMacher/TaxonTableTools2) with the headers `>HASH;Lowest_taxon` (or `>HASH;Phylum;...;Species`, or only the species name), the primers, the number of samples, the sequencing depth (reads per sample) and the qualities.
+* **Qualities:** very good (~Q30), good (~Q20, R10.4.1), moderate (~95% identity), bad (~90%, R9.4.1) and very bad (~80%).
+* **Samples:** each sample exists once per quality (e.g. `Sample_1_good`, `Sample_1_bad`), each with its own random tags. The tags can be edited.
+* **Community:** which sequence is in which sample, with how many reads (the same for all qualities). Either **random** (each sequence in a part of the samples, uneven read numbers) or **unique samples** (each sequence in exactly one sample: every detection in another sample is a tag jump). The community can be edited. Optionally, tag jumps can be simulated (reads that get the tags of another sample of the same quality).
+* **Output:** all qualities are written into **one project** and processed in one go: one raw data file per quality in `1_raw_data/data`, the simulated samples in the Demultiplexing sheet, and the true composition and the origin of every read in the folder `ground_truth`. The read table then has one column per sample and quality. The hashes are the same as in the read table of APSCALE-Nanopore, so the results can be compared by hash.
+
+Command line:
+
+```
+apscale_nanopore create -p PATH/TO/APSCALE_projects/simulation
+python -m apscale_nanopore.simulate_datasets template -fasta sequences.fasta -o samples.xlsx -n_samples 10 -fwd PRIMER -rev PRIMER -reads 10000
+python -m apscale_nanopore.simulate_datasets simulate -fasta sequences.fasta -samples samples.xlsx -p PATH/TO/APSCALE_projects/simulation_apscale_nanopore
+```
+
+Add `-unique` (unique samples) or `-qualities good,bad` to the second command, and e.g. `-tag_jumps 0.5` (0.5% tag jumps) to the third command.
+
 ## Project folder
 
 ```
@@ -199,6 +226,7 @@ APSCALE_projects/
     │   ├── My_project                 <- taxonomy table of the pipeline (My_project_taxonomy.xlsx)
     │   └── blastn_My_project_reads    <- taxonomy table of the APSCALE-BLAST page
     ├── 8_nanopore_report              <- quality reports (data) and summary report (main)
+    ├── 9_results                      <- taxon tables for TaxonTableTools2 (My_project_TTT.xlsx)
     └── My_project_settings.xlsx
 ```
 
@@ -239,7 +267,7 @@ One row per sample. The index columns are only required for non-demultiplexed da
 
 **2) Primer trimming** (`cutadapt`) – removes the primers (both orientations); reads without primers are discarded.
 
-**3) Quality filtering** (`python`, `vsearch`) – removes reads below the minimum mean PHRED score and outside the length range of the sample, then dereplicates the reads.
+**3) Quality filtering** (`python`, `vsearch`) – removes reads below the minimum mean quality and outside the length range of the sample, then dereplicates the reads. The mean quality of a read is calculated as in Dorado, chopper and NanoFilt: from the average error probability of its bases (the plain average of the Q-values would overrate bad reads, because Q-values are logarithmic).
 
 **4) Clustering/denoising** (`vsearch`, `swarm`) – per sample, followed by de novo chimera removal (`vsearch --uchime3_denovo`):
 * **ESVs:** denoising (UNOISE3) to exact sequence variants
@@ -253,7 +281,7 @@ The read count of each OTU/ESV includes the reads of all its cluster members.
 
 **6) Taxonomic assignment** (`BLASTn` via [APSCALE-blast](https://github.com/TillMacher/apscale_blast) v3) – assigns taxonomy using a local reference database. The pipeline uses the standard settings of APSCALE-blast (database-specific thresholds of `db_thresholds.xlsx`, if available); all other options are available on the APSCALE-BLAST page of the GUI or with `apscale_blast` directly.
 
-**Data analysis** – import the read table and the taxonomy table into [TaxonTableTools2](https://github.com/TillMacher/TaxonTableTools2) with the import format "APSCALE".
+**Taxon table** – at the end of each run, the read table and the taxonomy table are merged into `9_results/<project>_TTT.xlsx` (sheets "Taxon Table" and "Metadata Table"), exactly as [TaxonTableTools2](https://github.com/TillMacher/TaxonTableTools2) creates it (import format "APSCALE"). It can be loaded directly as Taxon Table in TTT. A run on the APSCALE-BLAST page gets its own taxon table (`9_results/blastn_..._TTT.xlsx`).
 
 **7) Reports** (`python`, `plotly`) – summary report after each run and optional quality reports.
 

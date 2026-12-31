@@ -2,6 +2,9 @@ import os
 import shutil
 import signal
 import time
+import re
+import codecs
+import tempfile
 import streamlit as st
 import importlib
 from update_checker import update_check
@@ -29,8 +32,13 @@ import sys
 from apscale_nanopore.__main__ import apscale_nanopore
 from apscale_nanopore.__main__ import import_raw_data
 from apscale_nanopore.__main__ import quality_report
+from apscale_nanopore.__main__ import create_taxon_table
+from apscale_nanopore.__main__ import project_folders, data_folders
 # Desktop shortcut to start APSCALE-Nanopore with a double-click (file apscale_nanopore_shortcut.py in the same folder)
 from apscale_nanopore import apscale_nanopore_shortcut
+# Simulated test datasets (Badread)
+from apscale_nanopore import simulate_datasets
+import io
 
 # Apscale blast
 from apscale_blast.a_blastn import main as a_blastn
@@ -131,7 +139,7 @@ def check_dependencies(tools=["cutadapt", "vsearch", "swarm", "blastn"]):
             st.error(f'WARNING: The following tool is missing: **{missing_tools}**')
         else:
             st.error(f'WARNING: The following tools are missing: **{missing_tools}**')
-        st.warning('⚠️ Please install all required tools, either manually or using the "apscale_installer".')
+        st.warning('⚠️ Please install all required tools, either manually or by running the [installer](https://github.com/TillMacher/metabarcoding101/raw/main/env_installers.zip) again.')
 
 def check_package_update(package_name):
     # Get the currently installed version
@@ -145,6 +153,10 @@ def check_package_update(package_name):
     res = update_check(package_name, installed_version)
     return res
 
+# Windows: start command-line programs (e.g. "vsearch --version") without a terminal window popping up
+# (happens when the GUI was started without a terminal, e.g. with the desktop shortcut)
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+
 def get_package_versions():
     packages = ["apscale_nanopore", "apscale_blast", "cutadapt"]
 
@@ -157,18 +169,124 @@ def get_package_versions():
 
     for tool in ['vsearch', 'swarm']:
         try:
-            result = subprocess.run([tool, "--version"], capture_output=True, text=True, check=True)
+            result = subprocess.run([tool, "--version"], capture_output=True, text=True, check=True, creationflags=NO_WINDOW)
             version = result.stderr.strip().split('\n')[0]
             st.write(f"{tool}: {version}")
         except:
             st.write(f"{tool}: not installed")
 
     try:
-        result = subprocess.run(["blastn", "-version"], capture_output=True, text=True, check=True)
+        result = subprocess.run(["blastn", "-version"], capture_output=True, text=True, check=True, creationflags=NO_WINDOW)
         version = result.stdout.strip().split('\n')[0]
         st.write(version)
     except:
         st.write(f"blastn: not installed")
+
+def select_folder(start_folder):
+    # Open the folder selection window of the computer. Returns the path of the folder ('' if nothing was selected).
+    # The window runs as an own small process, because it cannot be opened from inside Streamlit.
+    start_folder = str(start_folder) if os.path.isdir(start_folder) else str(Path.home())
+    if platform.system() == "Darwin":  # macOS
+        cmd = ['osascript', '-e', 'on run argv', '-e', 'tell me to activate',
+               '-e', 'POSIX path of (choose folder with prompt "Select your projects folder" default location (POSIX file (item 1 of argv)))',
+               '-e', 'end run', start_folder]
+    else:  # Windows and Linux
+        code = ('import sys, tkinter; from tkinter import filedialog; window = tkinter.Tk(); window.withdraw(); window.attributes("-topmost", True); '
+                'print(filedialog.askdirectory(parent=window, title="Select your projects folder", initialdir=sys.argv[1]) or "")')
+        cmd = [sys.executable, '-X', 'utf8', '-c', code, start_folder]
+    no_window = subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0  # do not show an empty terminal window
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', creationflags=no_window)
+
+    # -128: "Cancel" was clicked (macOS)
+    if result.returncode != 0 and '-128' not in result.stderr:
+        print(result.stderr)
+        st.error('The folder selection could not be opened. Please enter the path in the text field instead.')
+    return result.stdout.strip()
+
+def list_folders(folder):
+    # All folders in a folder (empty list if the folder cannot be read)
+    try:
+        return [folder / name for name in sorted(os.listdir(folder)) if not name.startswith('.') and os.path.isdir(folder / name)]
+    except OSError:
+        return []
+
+def is_apscale_project(folder):
+    # APSCALE projects contain "01_raw_data", APSCALE-Nanopore projects contain "1_raw_data"
+    return os.path.isdir(folder / '01_raw_data') or os.path.isdir(folder / '1_raw_data')
+
+def find_projects_folder(folder):
+    # Users select all kinds of folders: find the projects folder that belongs to the selected folder.
+    # Returns a list of possible projects folders and the project that was selected (or None)
+    shared_folders = ['APSCALE_databases', 'APSCALE_tagging_schemes', 'APSCALE_primersets']
+
+    # 1) A project, one of the shared folders, "TTT_projects" or a folder inside of them was selected: go up
+    for f in [folder, *folder.parents]:
+        if is_apscale_project(f):
+            return [f.parent], f
+        if f.name in shared_folders + ['TTT_projects']:
+            folder = f.parent
+            break
+
+    # 2) The projects folder itself was selected
+    def is_projects_folder(f):
+        return f.name == 'APSCALE_projects' or any(os.path.isdir(f / name) for name in shared_folders)
+    if is_projects_folder(folder):
+        return [folder], None
+
+    # 3) The folder above was selected (e.g. the Desktop): look one level deeper
+    subfolders = list_folders(folder)
+    candidates = [f for f in subfolders if is_projects_folder(f)]
+    if any(is_apscale_project(f) for f in subfolders):
+        candidates.append(folder)
+    return candidates, None
+
+def use_projects_folder(folder):
+    # Use this projects folder, create the shared folders (if they are missing) and remember it for the next start
+    folder = Path(folder)
+    try:
+        for name in ['APSCALE_databases']:
+            os.makedirs(folder / name, exist_ok=True)
+        user_data_txt.parent.mkdir(parents=True, exist_ok=True)
+        with open(user_data_txt, 'w', encoding='utf-8') as f:
+            f.write(str(folder))
+    except OSError as error:
+        st.error(f'This folder cannot be used, because APSCALE-Nanopore is not allowed to write files here: "{folder}" ({error})')
+        return
+    st.session_state['projects_folder'] = str(folder)
+    st.session_state['path_to_projects'] = str(folder)
+    st.session_state['possible_folders'] = []
+
+def set_projects_folder(folder):
+    # A folder was selected or typed in: find out which projects folder is meant
+    folder = folder.strip().strip('"\'')
+    if folder == '':
+        return
+    folder = Path(folder).expanduser()
+    if folder.is_file():
+        folder = folder.parent
+    st.session_state['path_to_projects'] = str(folder)
+    st.session_state['projects_folder'] = ''
+    st.session_state['possible_folders'] = []
+    st.session_state['folder_message'] = ''
+    if not os.path.isdir(folder):
+        return
+
+    possible_folders, project = find_projects_folder(folder)
+    if len(possible_folders) == 1:
+        use_projects_folder(possible_folders[0])
+        if possible_folders[0] != folder:
+            st.session_state['folder_message'] = f'You selected "{folder.name}". Your projects folder is "{possible_folders[0].name}", so this one is used.'
+    else:
+        st.session_state['possible_folders'] = [str(f) for f in possible_folders]
+
+    # A project was selected: make it the active project
+    if project is not None:
+        if os.path.isdir(project / '01_raw_data'):
+            st.session_state['folder_message'] = f'"{project.name}" is an APSCALE (Illumina) project. Please open it with APSCALE-GUI.'
+        elif '_apscale_nanopore' not in project.name:
+            st.session_state['folder_message'] = f'The project "{project.name}" is not shown, because its name must end with "_apscale_nanopore". Please rename the folder.'
+        else:
+            st.session_state['active_project'] = project
 
 def open_folder(folder_path):
     # Get the current operating system
@@ -197,16 +315,12 @@ def open_file(path: Path):
 def create_project(project_folder, project_name, is_demultiplexed):
     """Create project folder structure and copy default settings file."""
 
-    # Define subfolders
-    sub_folders = [
-        '1_raw_data', '2_index_demultiplexing', '3_primer_trimming',
-        '4_quality_filtering', '5_clustering_denoising', '6_read_table',
-        '7_taxonomic_assignment', '8_nanopore_report'
-    ]
-
-    # Create all subfolders with a nested 'data' folder
-    for folder in sub_folders:
-        (project_folder / folder / 'data').mkdir(parents=True, exist_ok=True)
+    # Create the subfolders (the same as "apscale_nanopore create": a "data" folder only where it is used)
+    for folder in project_folders:
+        if folder in data_folders:
+            (project_folder / folder / 'data').mkdir(parents=True, exist_ok=True)
+        else:
+            (project_folder / folder).mkdir(parents=True, exist_ok=True)
 
     # Decide which default settings to use
     if is_demultiplexed == True:
@@ -365,6 +479,103 @@ def get_update_messages(packages):
             pass # offline or package not installed via pip
     return messages
 
+########################################################################################################################
+# Live output: the analyses run as separate programs, their output is shown in the terminal (as before) and in APSCALE-Nanopore
+
+def add_output(output, text):
+    # Collect the output line by line; progress bars (tqdm) overwrite their line with "\r"
+    for part in re.split(r'(\r\n|\r|\n)', text):
+        if part in ('\n', '\r\n'):
+            output['lines'].append('')
+            output['carriage_return'] = False
+        elif part == '\r':
+            output['carriage_return'] = True
+        elif part != '':
+            if output['carriage_return']:
+                output['lines'][-1] = ''
+                output['carriage_return'] = False
+            output['lines'][-1] += part
+    del output['lines'][:-300]  # keep the last 300 lines
+
+def output_progress(line):
+    # Progress (0-1) from the last output line: tqdm progress bars ("45%|") or "12/40"
+    match = re.search(r'(\d{1,3})%\|', line)
+    if match:
+        return min(int(match.group(1)), 100) / 100
+    match = re.search(r'\b(\d+)\s*/\s*(\d+)\b', line)
+    if match and 0 < int(match.group(2)) and int(match.group(1)) <= int(match.group(2)):
+        return int(match.group(1)) / int(match.group(2))
+    return None
+
+def show_output(output, progress_bar, output_box, finished=False):
+    # Progress bar (if the program shows one) and the last 30 lines of the output
+    lines = [line for line in output['lines'] if line.strip() != '']
+    last_line = lines[-1].strip() if lines else ''
+    progress = output_progress(last_line)
+    if not finished and progress is not None:
+        progress_bar.progress(progress, text=last_line[:150])
+    else:
+        progress_bar.empty()
+    output_box.code('\n'.join(output['lines'][-30:]), language=None)
+
+def stop_program(process):
+    # Stop a program incl. all programs it started (e.g. blastn)
+    try:
+        if os.name == 'nt':
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(process.pid)], capture_output=True, creationflags=NO_WINDOW)
+        else:
+            os.killpg(process.pid, signal.SIGTERM)
+    except Exception:
+        process.kill()
+
+def run_with_output(name, cmd):
+    # Run a program (e.g. APSCALE-blast) and show its output live in the terminal and in APSCALE-Nanopore.
+    # Returns True if it finished without errors.
+    print(f'\n{datetime.datetime.now():%H:%M:%S}: Starting {name}.')
+    st.info(f'Running {name}... The output is shown here and in the terminal.')
+    progress_bar = st.empty()
+    output_box = st.empty()
+
+    env = dict(os.environ, PYTHONUNBUFFERED='1', PYTHONIOENCODING='utf-8')  # live output, also on Windows
+    if os.name == 'nt':
+        process = subprocess.Popen([str(i) for i in cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        # own process group, so that stop_program also stops all programs it started
+        process = subprocess.Popen([str(i) for i in cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
+                                   start_new_session=True)
+
+    output = {'lines': [''], 'carriage_return': False}
+    decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+    last_update = 0
+    try:
+        while True:
+            data = os.read(process.stdout.fileno(), 4096)
+            if not data:
+                break
+            text = decoder.decode(data)
+            try:
+                sys.stdout.write(text)  # terminal (as before)
+                sys.stdout.flush()
+            except Exception:
+                pass  # e.g. characters the terminal cannot show
+            add_output(output, text)
+            if time.time() - last_update > 0.25:  # update the GUI at most 4 times per second
+                show_output(output, progress_bar, output_box)
+                last_update = time.time()
+        process.wait()
+    finally:
+        # e.g. "Stop" clicked in the top right corner or APSCALE-Nanopore closed: stop the program as well
+        if process.poll() is None:
+            stop_program(process)
+
+    show_output(output, progress_bar, output_box, finished=True)
+    if process.returncode == 0:
+        st.success(f'Finished {name}!')
+        return True
+    st.error(f'{name} stopped with an error (see the output above).')
+    return False
+
 def refresh_button():
     # Streamlit only looks for new files when the page reloads: this button reloads the page
     if st.button("🔄 Refresh files and folders", key='refresh_button'):
@@ -401,7 +612,7 @@ def database_expander(available_databases):
                 open_folder(database_folder)
 
 ########################################################################################################################
-# Sidebar: Working directory & Project selection
+# Sidebar: Projects folder & Project selection
 
 # These variables are used by all pages
 path_to_projects = Path('.')
@@ -416,7 +627,7 @@ with st.sidebar:
         st.info(message)
 
     #####################################
-    # Working directory (read user_data.txt)
+    # Projects folder (read user_data.txt)
     script_path = Path(__file__).resolve()
     user_data_txt = script_path.parent / '_user_data' / 'user_data.txt'
 
@@ -425,28 +636,49 @@ with st.sidebar:
         with open(user_data_txt, 'r', encoding='utf-8') as f:
             default_value = f.read().strip()  # strip removes newlines/spaces
 
-    with st.expander('📂 Working directory', expanded=default_value == ''):
-        path_to_projects = Path(st.text_input('Path to your APSCALE projects folder:', value=default_value, key='path_to_projects'))
-        if st.button(label='💾 Remember project folder', key='remember_project_folder', width='stretch'):
-            user_data_txt.parent.mkdir(parents=True, exist_ok=True)
-            with open(user_data_txt, 'w', encoding='utf-8') as f:
-                f.write(str(path_to_projects))
-            st.success(f"Saved project folder!")
+    # First start: use the folder of the last time
+    if 'projects_folder' not in st.session_state:
+        st.session_state['projects_folder'] = ''
+        st.session_state['path_to_projects'] = ''
+        st.session_state['possible_folders'] = []
+        st.session_state['folder_message'] = ''
+        set_projects_folder(default_value)
 
+    with st.expander('📂 Projects folder', expanded=st.session_state['projects_folder'] == ''):
+        st.button('📂 Select projects folder', width='stretch', on_click=lambda: set_projects_folder(select_folder(st.session_state['path_to_projects'])),
+                  help='The folder that contains all your projects, e.g. "APSCALE_projects". It is remembered for the next start.')
+        st.text_input('Selected folder (or enter a path):', key='path_to_projects',
+                      on_change=lambda: set_projects_folder(st.session_state['path_to_projects']))
+
+    path_to_projects = Path(st.session_state['projects_folder'])
     database_folder = path_to_projects / 'APSCALE_databases'
 
-    if path_to_projects == Path('.'):
-        st.info('Please enter the path to your APSCALE projects folder.')
+    if st.session_state['folder_message'] != '':
+        st.info(st.session_state['folder_message'])
+
+    # No projects folder yet: tell the user what to do
+    if st.session_state['projects_folder'] == '':
+        selected_folder = Path(st.session_state['path_to_projects'])
+        if st.session_state['path_to_projects'] == '':
+            st.info('👆 Please select the folder for your projects. New here? Select any folder, e.g. your Desktop.')
+        elif not os.path.isdir(selected_folder):
+            st.error(f'This folder was not found: "{selected_folder}". Was it moved or renamed, or is a drive not connected?')
+        elif st.session_state['possible_folders'] != []:
+            st.info('There are several projects folders here. Which one do you want to use?')
+            for folder in st.session_state['possible_folders']:
+                st.button(f'📁 {Path(folder).name}', key=f'use_{folder}', width='stretch', on_click=use_projects_folder, args=[folder])
+        else:
+            st.info(f'There are no APSCALE projects in "{selected_folder.name or selected_folder}" yet. Do you want to start here?')
+            st.button('➕ Create "APSCALE_projects" here', width='stretch', on_click=use_projects_folder, args=[selected_folder / 'APSCALE_projects'])
+            st.caption('You already have projects? Then select the folder that contains them.')
 
     elif not path_to_projects.is_dir():
-        st.error("The given path does not exist or is not a directory.")
+        st.error(f'The projects folder does not exist anymore: "{path_to_projects}"')
 
     else:
-        if not database_folder.exists():
-            st.warning("Please first initialise the database folder.")
-            if st.button('Create database folder', width='stretch'):
-                os.makedirs(database_folder, exist_ok=True)
-                st.rerun()
+        if ' ' in str(path_to_projects) or not str(path_to_projects).isascii():
+            st.warning('The path of this folder contains spaces or special characters (e.g. ä, é). Some programs, e.g. BLAST, cannot read it. '
+                       'If you get errors, move the folder, e.g. to "C:\\APSCALE_projects" (Windows).')
 
         #####################################
         st.write(""" #### 🗂️ Project """)
@@ -519,7 +751,7 @@ def page_home():
         col3.metric('Read table FASTA files', f'{n_fasta:,}')
         col4.metric('Databases', f'{n_databases:,}')
     else:
-        st.info('👈 Start by entering your APSCALE projects folder in the sidebar and select a project.')
+        st.info('👈 Start by selecting your projects folder in the sidebar, then select or create a project.')
 
     st.markdown("""
     #### Workflow
@@ -771,23 +1003,25 @@ def page_apscale_nanopore():
             )
 
         if st.button('▶️ Run APSCALE-Nanopore', type='primary', width='stretch'):
-            st.info('Starting APSCALE-Nanopore! Please refer to the terminal for live outputs!')
             if st.session_state['apscale blast'] == 'Yes':
                 st.session_state['apscale db'] = available_databases[selected_db]
             update_settings_file(settings_xlsx, settings_df, demultiplexing_df)
-            settings_df = pd.read_excel(settings_xlsx, sheet_name='Settings')
-            demultiplexing_df = pd.read_excel(settings_xlsx, sheet_name='Demultiplexing')
-            apscale_nanopore(project_folder, settings_df, demultiplexing_df, active_steps, st.session_state['sd'])
-            st.success('Finished APSCALE-Nanopore!')
+            # APSCALE-Nanopore runs in a separate Python process (in the background), its output is shown here and in the terminal
+            code = ("from pathlib import Path\n"
+                    "import pandas as pd\n"
+                    "from apscale_nanopore.__main__ import apscale_nanopore\n"
+                    f"settings_xlsx = Path({str(settings_xlsx)!r})\n"
+                    "settings_df = pd.read_excel(settings_xlsx, sheet_name='Settings')\n"
+                    "demultiplexing_df = pd.read_excel(settings_xlsx, sheet_name='Demultiplexing')\n"
+                    f"apscale_nanopore(Path({str(project_folder)!r}), settings_df, demultiplexing_df, {active_steps!r}, {bool(st.session_state['sd'])!r})\n"
+                    "print('Finished APSCALE-Nanopore!')\n")
+            run_with_output('APSCALE-Nanopore', [sys.executable, '-c', code])
 
 ########################################################################################################################
 # APSCALE-blast (same as in APSCALE-GUI)
 def run_apscale_blast(project_folder, available_fasta_files, available_databases):
     # APSCALE-blast is run with its command line interface, so the GUI uses exactly the same options
     # (thresholds, filter modes, re-BLAST, report) as "apscale_blast -h"
-    st.info('Starting APSCALE-blast! Please refer to the terminal for live outputs!')
-    print('')
-
     database = available_databases[st.session_state['database']]
     query_fasta = available_fasta_files[st.session_state['query_fasta']]
     output_folder = project_folder / '7_taxonomic_assignment' / f'blastn_{query_fasta.name.replace(".fasta", "")}'
@@ -828,10 +1062,13 @@ def run_apscale_blast(project_folder, available_fasta_files, available_databases
                 '-reblast_sim', str(st.session_state['reblast_sim'])]
 
     print(' '.join(cmd))
-    subprocess.run(cmd)
-
-    st.success(f'Finished APSCALE-blast! Results: "{output_folder}"')
-    print('')
+    if run_with_output('APSCALE-blast', cmd):
+        st.success(f'Results: "{output_folder}"')
+        # Taxon table for TaxonTableTools2 in 9_results (named after the results folder, e.g. "blastn_My_project_reads_TTT.xlsx")
+        taxonomy_table_file = output_folder / f'{output_folder.name}_taxonomy.xlsx'
+        taxon_table = create_taxon_table(project_folder, taxonomy_table_file, output_folder.name)
+        if taxon_table:
+            st.success(f'Taxon table for TaxonTableTools2: "9_results/{taxon_table.name}"')
 
 ########################################################################################################################
 # Database Finder
@@ -1064,10 +1301,9 @@ def page_apscale_blast():
                 st.warning(f'No database-specific thresholds (db_thresholds.xlsx) found for "{selected_database.name}". '
                            'We recommend to calculate them once with the Database Optimiser (may take a while).')
                 if st.button('📐 Calculate thresholds (Database Optimiser)', width='stretch'):
-                    st.info('Starting the Database Optimiser! Please refer to the terminal for live outputs!')
-                    subprocess.run([sys.executable, '-m', 'apscale_blast', 'dboptimiser', '-db', str(selected_database),
-                                    '-n_cores', str(max(1, multiprocessing.cpu_count() - 2))])
-                    st.rerun()
+                    if run_with_output('Database Optimiser', [sys.executable, '-m', 'apscale_blast', 'dboptimiser', '-db', str(selected_database),
+                                                              '-n_cores', str(max(1, multiprocessing.cpu_count() - 2))]):
+                        st.rerun()
 
     with col_right:
         # Filter settings
@@ -1172,10 +1408,9 @@ def page_apscale_blast():
                     cmd += ['-f7']
                 if st.session_state['gbif_suggest']:
                     cmd += ['-suggest']
-            st.info('Starting the GBIF validation! Please refer to the terminal for live outputs!')
             print(' '.join(cmd))
-            subprocess.run(cmd)
-            st.success('Finished GBIF validation! The results ("..._gbif.xlsx") are saved next to the taxonomy table.')
+            if run_with_output('GBIF validation', cmd):
+                st.success('The results ("..._gbif.xlsx") are saved next to the taxonomy table.')
 
 ########################################################################################################################
 # Quality Report
@@ -1192,8 +1427,11 @@ def page_quality_report():
     with st.container(border=True):
         st.selectbox(label='Select folder', key='qc_folder', options=["1_raw_data", "2_index_demultiplexing", "3_primer_trimming"])
         if st.button(f'📈 Generate report for "{st.session_state["qc_folder"]}"', type='primary', width='stretch'):
-            quality_report(project_folder, st.session_state['qc_folder'])
-            st.success('Finished creating report!')
+            code = ("from pathlib import Path\n"
+                    "from apscale_nanopore.__main__ import quality_report\n"
+                    f"quality_report(Path({str(project_folder)!r}), {st.session_state['qc_folder']!r})\n"
+                    "print('Finished creating the report!')\n")
+            run_with_output('Quality report', [sys.executable, '-c', code])
 
     st.write('#### 2) Display report')
     output_folder = project_folder / '8_nanopore_report' / 'data'
@@ -1246,6 +1484,133 @@ def page_summary_report():
             show_html(html_content, height=800)
 
 ########################################################################################################################
+# Simulation
+def page_simulation():
+    st.title('🧪 Simulation')
+    refresh_button()
+    st.markdown(
+        "Simulate Nanopore datasets of different qualities with **Badread**, to test the accuracy of APSCALE-Nanopore. "
+        "All qualities are written into the **active project** and processed in one go: each sample exists once per quality "
+        "(e.g. `Sample_1_good`) with its own tags. The true composition is saved in the project folder `ground_truth`.")
+    if not project_selected():
+        return
+    if shutil.which('badread') is None:
+        st.error('Badread is not installed. Install it with: `conda install -c conda-forge -c bioconda badread` '
+                 '(see https://github.com/rrwick/Badread), then restart APSCALE-Nanopore.')
+
+    ############################################################################################################
+    st.write('#### 1) Sequences and samples')
+    col_left, col_right = st.columns(2)
+    with col_left:
+        with st.container(border=True):
+            fasta_upload = st.file_uploader('FASTA file with the barcode sequences', type=['fasta', 'fa', 'fas', 'txt'], key='sim_fasta',
+                                            help='The region between the primers (without primers and tags). Headers as exported by '
+                                                 'TaxonTableTools2: ">HASH;Lowest_taxon", ">HASH;Phylum;...;Species", or only the species name.')
+            st.text_input("Forward primer (5'-3')", key='sim_fwd')
+            st.text_input("Reverse primer (5'-3')", key='sim_rev')
+            st.multiselect('Qualities', key='sim_qualities', options=list(simulate_datasets.qualities),
+                           default=list(simulate_datasets.qualities),
+                           help='very good: ~Q30 | good: ~Q20 (R10.4.1) | moderate: ~95% identity | '
+                                'bad: ~90% (R9.4.1) | very bad: ~80%. The same community is used for all qualities.')
+    with col_right:
+        with st.container(border=True):
+            col1, col2 = st.columns(2)
+            with col1:
+                st.number_input('Number of samples (per quality)', key='sim_n_samples', min_value=1, max_value=384, value=10)
+            with col2:
+                st.number_input('Sequencing depth (reads per sample)', key='sim_reads', min_value=100, max_value=1000000, value=10000, step=1000)
+            distribution = st.radio('Distribution of the sequences', key='sim_distribution',
+                                    options=['Random', 'Unique samples'],
+                                    captions=['Each sequence is in a part of the samples, with uneven read numbers.',
+                                              'Each sequence is in exactly one sample: every detection in another sample is a tag jump.'])
+            if distribution == 'Random':
+                st.slider('Chance that a sequence is in a sample', key='sim_presence', min_value=0.05, max_value=1.0, value=0.5, step=0.05)
+
+    if st.button('🧬 Create samples and community', width='stretch'):
+        if fasta_upload is None:
+            st.error('Please upload a FASTA file.')
+        elif st.session_state['sim_fwd'] == '' or st.session_state['sim_rev'] == '':
+            st.error('Please enter the forward and reverse primer.')
+        else:
+            try:
+                sequences = simulate_datasets.read_fasta(io.StringIO(fasta_upload.getvalue().decode('utf-8')))
+                samples_df, community_df = simulate_datasets.make_template(
+                    sequences, int(st.session_state['sim_n_samples']),
+                    st.session_state['sim_fwd'].strip(), st.session_state['sim_rev'].strip(),
+                    int(st.session_state['sim_reads']), distribution == 'Unique samples',
+                    st.session_state.get('sim_presence', 0.5), 1, st.session_state['sim_qualities'])
+                st.session_state['sim_sequences'] = sequences
+                st.session_state['sim_samples_df'] = samples_df
+                st.session_state['sim_community_df'] = community_df
+                # show the new tables in the editors
+                st.session_state.pop('sim_samples_editor', None)
+                st.session_state.pop('sim_community_editor', None)
+            except ValueError as error:
+                st.error(str(error))
+
+    if 'sim_community_df' not in st.session_state:
+        st.info('Upload a FASTA file, enter the primers and click "Create samples and community".')
+        return
+
+    ############################################################################################################
+    st.write('#### 2) Samples and community')
+    sequences = st.session_state['sim_sequences']
+    st.markdown("**Community:** the number of reads of each sequence in each sample (0 = absent). "
+                f"{len(sequences)} sequences ({st.session_state['sim_community_df']['Taxon'].nunique()} taxa). "
+                "The same community is used for all qualities. **You can edit the table.**")
+    community_df = st.data_editor(st.session_state['sim_community_df'], key='sim_community_editor', hide_index=True,
+                                  disabled=['Hash', 'Taxon'], height=350)
+    st.markdown("**Samples:** one row per sample and quality, each with its own tags. **You can edit the tags and primers.**")
+    samples_df = st.data_editor(st.session_state['sim_samples_df'], key='sim_samples_editor', hide_index=True,
+                                disabled=['Quality', 'Sample', 'ID'], height=350)
+
+    ############################################################################################################
+    st.write('#### 3) Simulate into the active project')
+    with st.container(border=True):
+        col1, col2 = st.columns(2)
+        with col1:
+            st.number_input('Tag jumps (% of the reads)', key='sim_tag_jumps', min_value=0.0, max_value=50.0, value=0.0, step=0.1,
+                            help='Reads that get the tags of another sample of the same quality (e.g. by tag switching during library preparation).')
+        with col2:
+            st.number_input('Threads', key='sim_threads', min_value=1, max_value=multiprocessing.cpu_count(), value=max(1, multiprocessing.cpu_count() - 2))
+
+        raw_files = simulate_datasets.simulation_files(project_folder, samples_df)
+        existing = [f.name for f in raw_files.values() if f.exists()]
+        other_raw_data = [Path(i).name for i in glob.glob(str(project_folder / '1_raw_data' / 'data' / '*.fastq*'))
+                          if Path(i) not in raw_files.values()]
+        st.markdown(f'Project: **{project_folder.name}** · new raw data files: ' + ', '.join(f'`{f.name}`' for f in raw_files.values()))
+        if existing:
+            st.warning('This project already contains a simulation (' + ', '.join(existing) + '). Please select or create a new project.')
+        else:
+            st.caption('The sheet "Demultiplexing" of the settings file will be replaced by the simulated samples.')
+            if other_raw_data:
+                st.warning(f'The project already contains {len(other_raw_data)} other raw data file(s) (e.g. {other_raw_data[0]}). '
+                           'They are processed as well, but their samples are no longer in the Demultiplexing sheet. We recommend a new project.')
+
+        start = st.button('▶️ Start simulation', type='primary', width='stretch',
+                          disabled=existing != [] or shutil.which('badread') is None)
+    if start:
+        try:
+            simulate_datasets.check_input(samples_df, community_df, sequences) # e.g. invalid tags: shown here at once
+        except ValueError as error:
+            st.error(str(error))
+            return
+        # The simulation runs in a separate Python process (command line version), its output is shown here and in the terminal
+        temp_folder = Path(tempfile.mkdtemp())
+        with open(temp_folder / 'sequences.fasta', 'w') as f:
+            for hash_id, (taxon, seq) in sequences.items():
+                f.write(f'>{hash_id};{taxon.replace(" ", "_")}\n{seq}\n')
+        with pd.ExcelWriter(temp_folder / 'samples.xlsx', engine='openpyxl') as writer:
+            samples_df.to_excel(writer, sheet_name='Samples', index=False)
+            community_df.to_excel(writer, sheet_name='Community', index=False)
+        cmd = [sys.executable, '-m', 'apscale_nanopore.simulate_datasets', 'simulate',
+               '-fasta', temp_folder / 'sequences.fasta', '-samples', temp_folder / 'samples.xlsx', '-p', project_folder,
+               '-tag_jumps', st.session_state['sim_tag_jumps'], '-threads', st.session_state['sim_threads']]
+        if run_with_output('Simulation', cmd):
+            st.success(f'Simulated the raw data files into "{project_folder.name}". Start the processing on the page "🧬 APSCALE-Nanopore".')
+        shutil.rmtree(temp_folder, ignore_errors=True)
+
+########################################################################################################################
 # Data Analysis
 def page_data_analysis():
     st.title('📊 Data Analysis')
@@ -1262,16 +1627,16 @@ def page_data_analysis():
             "without bioinformatics experience to explore taxonomic datasets quickly, reproducibly, "
             "and interactively through a modern graphical user interface."
             )
-        # The tables have the same format as the APSCALE tables: import them with the format "APSCALE"
-        read_tables = sorted(glob.glob(str(project_folder / '6_read_table' / '*_read_table.xlsx')))
-        taxonomy_tables = sorted(glob.glob(str(project_folder / '7_taxonomic_assignment' / '*' / '*_taxonomy.xlsx')))
-        st.markdown(
-            "Import the **read table** and the **taxonomy table** in TTT with the import format **\"APSCALE\"** "
-            "(same format as the APSCALE tables):")
-        st.markdown('\n'.join([f'- Read table: `{Path(i).relative_to(project_folder)}`' for i in read_tables] +
-                              [f'- Taxonomy table: `{Path(i).relative_to(project_folder)}`' for i in taxonomy_tables]))
-        if read_tables == [] or taxonomy_tables == []:
-            st.info('Please run APSCALE-Nanopore and the taxonomic assignment first.')
+        # The taxon tables (read table and taxonomy merged) are created at the end of each run in 9_results
+        taxon_tables = sorted(glob.glob(str(project_folder / '9_results' / '*_TTT.xlsx')))
+        if taxon_tables:
+            st.markdown("Ready-to-use taxon tables for TTT (load them in TTT as Taxon Table, e.g. copy them to the folder "
+                        "`TaXon_tables` of your TTT project):")
+            st.markdown('\n'.join([f'- `{Path(i).relative_to(project_folder)}`' for i in taxon_tables]))
+            if st.button('📂 Open results folder', width='stretch'):
+                open_folder(project_folder / '9_results')
+        else:
+            st.info('No taxon table yet: it is created in "9_results" at the end of a run with taxonomic assignment.')
         if st.button('Learn More', width='stretch'):
             webbrowser.open("https://github.com/TillMacher/TaxonTableTools2")
 
@@ -1295,6 +1660,9 @@ pages = {
     ],
     'Downstream': [
         st.Page(page_data_analysis, title='Data Analysis', icon='📊', url_path='data_analysis'),
+    ],
+    'Simulation': [
+        st.Page(page_simulation, title='Simulation', icon='🧪', url_path='simulation'),
     ],
 }
 
